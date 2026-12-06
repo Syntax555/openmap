@@ -1022,19 +1022,23 @@ Around.feed:SetScript("OnUpdate", function(self)
 		local files = Around.files
 		for _ = 1, Around.step do
 			local i = Around.at
-			if i > #files then break end
-			local t = WarmSlot(Around.tex, i)
-			t:SetTexture(files[i])
-			t:Show()
-			Around.at = i + 1
-			-- (the slots in use so far, an earlier set's beyond them included: what the opening lets go)
-			if i > Around.n then Around.n = i end
+			if i <= #files then
+				local t = WarmSlot(Around.tex, i)
+				t:SetTexture(files[i])
+				t:Show()
+				Around.at = i + 1
+				-- (the slots in use so far, an earlier set's beyond them included: what the opening lets go)
+				if i > Around.n then Around.n = i end
+			elseif Around.n > #files then
+				-- Leaving a zone can drop hundreds of files. Share the feed's per-frame limit.
+				Around.tex[Around.n]:SetTexture(nil)
+				Around.tex[Around.n]:Hide()
+				Around.n = Around.n - 1
+			else
+				break
+			end
 		end
-		if Around.at > #files then
-			for i = #files + 1, Around.n do Around.tex[i]:SetTexture(nil) Around.tex[i]:Hide() end
-			Around.n = #files
-			Around.files = nil
-		end
+		if Around.at > #files and Around.n <= #files then Around.files = nil end
 	end)
 	if warmFrame then warmFrame:Show() end
 	if not Around.files then self:Hide() end

@@ -171,5 +171,77 @@ class WarmCollectTests(unittest.TestCase):
         self.assertEqual([files[i] for i in range(1, len(files) + 1)], ["shown", "fading", "child"])
 
 
+class WarmAroundFeedTests(unittest.TestCase):
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute("""
+            operations, shown, combat = 0, false, false
+            map = { IsShown = function() return shown end }
+            function InCombatLockdown() return combat end
+            mod = { TimeAfter = function(_, fn) return fn() end }
+            function CreateFrame()
+                return { Hide = function(self) self.shown = false end,
+                    Show = function(self) self.shown = true end,
+                    SetScript = function(self, _, fn) self.update = fn end }
+            end
+            function WarmSlot(list, i)
+                if not list[i] then
+                    list[i] = { SetTexture = function(self, file)
+                            operations = operations + 1 self.file = file
+                        end,
+                        Show = function(self) self.shown = true end,
+                        Hide = function(self) self.shown = false end }
+                end
+                return list[i]
+            end
+        """)
+        source = chunk(EXTRAS, r"\nlocal Around = .*?\nend\)\n", "Around.feed")
+        self.lua.execute(source.replace("local Around =", "Around =", 1))
+        self.lua.execute("""
+            function Start(old, new)
+                for i = 1, old do
+                    local t = WarmSlot(Around.tex, i) t:SetTexture("old" .. i) t:Show()
+                end
+                Around.n, Around.at, Around.files = old, 1, {}
+                for i = 1, new do Around.files[i] = "new" .. i end
+                Around.feed:Show()
+            end
+            function Tick()
+                operations = 0
+                Around.feed.update(Around.feed)
+                return operations
+            end
+        """)
+
+    def test_smaller_zone_shares_the_step_limit_between_loads_and_releases(self):
+        self.lua.execute("Start(400, 3)")
+        ticks = 0
+        while self.lua.eval("Around.files ~= nil"):
+            self.assertLessEqual(self.lua.eval("Tick()"), 10)
+            ticks += 1
+            self.assertLessEqual(ticks, 40)
+        self.assertEqual(ticks, 40)
+        self.assertEqual(self.lua.eval("Around.n"), 3)
+        self.assertFalse(self.lua.eval("Around.feed.shown"))
+        self.assertTrue(self.lua.eval('Around.tex[1].file == "new1" and Around.tex[3].shown'))
+        self.assertTrue(self.lua.eval("Around.tex[4].file == nil and not Around.tex[400].shown"))
+
+    def test_growing_zone_still_finishes_and_hides_the_feed(self):
+        self.lua.execute("Start(3, 12)")
+        self.assertEqual(self.lua.eval("Tick()"), 10)
+        self.assertEqual(self.lua.eval("Tick()"), 2)
+        self.assertEqual(self.lua.eval("Around.n"), 12)
+        self.assertTrue(self.lua.eval("Around.files == nil and not Around.feed.shown"))
+
+    def test_cleanup_pauses_in_combat_and_can_resume(self):
+        self.lua.execute("Start(40, 3) Tick() combat = true")
+        self.assertEqual(self.lua.eval("Tick()"), 0)
+        self.assertEqual(self.lua.eval("Around.n"), 33)
+        self.assertTrue(self.lua.eval("Around.files ~= nil and not Around.feed.shown"))
+        self.lua.execute("combat = false Around.feed:Show()")
+        self.assertEqual(self.lua.eval("Tick()"), 10)
+        self.assertEqual(self.lua.eval("Around.n"), 23)
+
+
 if __name__ == "__main__":
     unittest.main()
