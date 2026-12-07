@@ -130,7 +130,7 @@ class WarmHoldTests(unittest.TestCase):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute("""
             warmN, warmTex = 0, {}
-            writes, shows = 0, 0
+            reads, checks, writes, shows = 0, 0, 0, 0
             warmFrame = { Show = function() end }
             files = {}
             mod = { db = {} }
@@ -142,8 +142,8 @@ class WarmHoldTests(unittest.TestCase):
             function geterrorhandler() return error end
             function WarmSlot(list, i)
                 if not list[i] then
-                    list[i] = { GetTexture = function(self) return self.file end,
-                        IsShown = function(self) return self.shown end,
+                    list[i] = { GetTexture = function(self) reads = reads + 1 return self.file end,
+                        IsShown = function(self) checks = checks + 1 return self.shown end,
                         SetTexture = function(self, file) writes = writes + 1 self.file = file end,
                         Show = function(self) shows = shows + 1 self.shown = true end,
                         Hide = function(self) self.shown = false end }
@@ -164,14 +164,19 @@ class WarmHoldTests(unittest.TestCase):
         self.assertEqual(self.lua.eval("shows"), 0)
         self.assertEqual(self.lua.eval("warmN"), 3)
 
+    def test_fully_released_slots_need_no_reads(self):
+        self.lua.execute("files = {} WarmHold()")
+        self.lua.execute("files = { 'A', 'B', 'C' } reads, checks, writes, shows = 0, 0, 0, 0 WarmHold()")
+        self.assertEqual(self.lua.eval("reads, checks, writes, shows"), (0, 0, 3, 3))
+
     def test_changed_view_updates_only_changed_and_surplus_slots(self):
         self.lua.execute("files = { 'A', 'D' } WarmHold()")
         self.assertEqual(self.lua.eval("writes"), 2)
         self.assertEqual(self.lua.eval("warmN"), 2)
         self.assertTrue(self.lua.eval("warmTex[2].file == 'D' and warmTex[3].file == nil"))
         self.assertFalse(self.lua.eval("warmTex[3].shown"))
-        self.lua.execute("files = { 'A', 'D', 'E' } writes, shows = 0, 0 WarmHold()")
-        self.assertEqual(self.lua.eval("writes"), 1)
+        self.lua.execute("files = { 'A', 'D', 'E' } reads, checks, writes, shows = 0, 0, 0, 0 WarmHold()")
+        self.assertEqual(self.lua.eval("reads, checks, writes, shows"), (2, 2, 1, 1))
         self.assertEqual(self.lua.eval("warmN"), 3)
         self.assertTrue(self.lua.eval("warmTex[3].file == 'E' and warmTex[3].shown"))
 

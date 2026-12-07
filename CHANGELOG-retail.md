@@ -1,5 +1,11 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Improved
+
+- Quickly reopening and closing the same map view reuses textures the map is already holding.
+
 ## v0.8.17 (2026-12-05)
 
 ### New
