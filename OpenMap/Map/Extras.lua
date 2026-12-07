@@ -1082,21 +1082,26 @@ warmRelease:SetScript("OnUpdate", function(self)
 		self:Hide()
 	end
 end)
+local function WarmStop()
+	-- Invalidate a delayed release from an earlier opening, even if the map is open again.
+	Around.releaseGeneration = (Around.releaseGeneration or 0) + 1
+	warmRelease:Hide()
+end
 local function WarmLetGo()
 	-- (the map open reads its own files: a warming still under way is dropped, its slots let go below)
 	Around.feed:Hide()
 	Around.files = nil
-	if not warmFrame then return end
-	warmRelease:Hide()
+	WarmStop()
+	if not warmFrame or mod.db.keepWarm == false then return end
+	local generation = Around.releaseGeneration
 	C_Timer.After(1, function()
-		if map:IsShown() and warmFrame then warmRelease:Show() end
+		if generation == Around.releaseGeneration and map:IsShown() and warmFrame then warmRelease:Show() end
 	end)
 end
-local function WarmStop() warmRelease:Hide() end
 function mod:ToggleWarm()
 	mod.db.keepWarm = mod.db.keepWarm == false
 	if not mod.db.keepWarm and warmFrame then
-		warmRelease:Hide()
+		WarmStop()
 		Around.feed:Hide()
 		for i = 1, warmN do warmTex[i]:SetTexture(nil) warmTex[i]:Hide() end
 		for i = 1, Around.n do Around.tex[i]:SetTexture(nil) Around.tex[i]:Hide() end
