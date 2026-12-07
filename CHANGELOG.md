@@ -1,5 +1,11 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Improved
+
+- When you enter a zone that needs fewer map textures, OpenMap releases the previous zone's spare textures over several frames.
+
 ## v0.8.17 (2026-12-05)
 
 ### New

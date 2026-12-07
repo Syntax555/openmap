@@ -208,7 +208,7 @@ class WarmAroundFeedTests(unittest.TestCase):
             end
             function Tick()
                 operations = 0
-                Around.feed.update(Around.feed)
+                if Around.feed.shown then Around.feed.update(Around.feed) end
                 return operations
             end
         """)
