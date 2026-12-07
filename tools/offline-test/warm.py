@@ -135,6 +135,24 @@ class WarmReleaseTimerTests(unittest.TestCase):
         self.lua.execute("WarmLetGo()")
         self.assertEqual(self.lua.eval("#pending"), 1)
 
+    def test_disabling_before_first_feed_tick_discards_queued_zone(self):
+        self.lua.execute("""
+            warmFrame, visible, zone = nil, false, 1
+            function InCombatLockdown() return false end
+            C_Map = { GetBestMapForUnit = function() return zone end }
+            ns.Safe = { Value = function(value) return value end }
+            ns.MapStitch = { IsBuilt = function() return true end,
+                WarmFiles = function(id) return { "zone" .. id } end }
+        """)
+        self.lua.execute(chunk(EXTRAS, r"\nfunction mod\.WarmAround\(\).*?\nend\n", "WarmAround"))
+        self.lua.execute("mod.WarmAround()")
+        self.assertTrue(self.lua.eval('Around.feed.shown and Around.files[1] == "zone1"'))
+        self.lua.execute("mod:ToggleWarm()")
+        self.assertFalse(self.lua.eval("Around.feed.shown"))
+        self.assertTrue(self.lua.eval("Around.files == nil and Around.mapID == nil"))
+        self.lua.execute("zone = 2 mod:ToggleWarm()")
+        self.assertTrue(self.lua.eval('Around.feed.shown and Around.files[1] == "zone2" and Around.at == 1'))
+
     def test_reenabling_warm_does_not_revive_old_release(self):
         self.lua.execute("WarmLetGo() mod:ToggleWarm() mod:ToggleWarm() pending[1]()")
         self.assertTrue(self.lua.eval("mod.db.keepWarm"))

@@ -1100,14 +1100,14 @@ local function WarmLetGo()
 end
 function mod:ToggleWarm()
 	mod.db.keepWarm = mod.db.keepWarm == false
-	if not mod.db.keepWarm and warmFrame then
+	if not mod.db.keepWarm then
 		WarmStop()
 		Around.feed:Hide()
 		for i = 1, warmN do warmTex[i]:SetTexture(nil) warmTex[i]:Hide() end
 		for i = 1, Around.n do Around.tex[i]:SetTexture(nil) Around.tex[i]:Hide() end
 		warmN, Around.n, Around.files, Around.mapID = 0, 0, nil, nil
-		warmFrame:Hide()
-	elseif mod.db.keepWarm then
+		if warmFrame then warmFrame:Hide() end
+	else
 		mod.WarmAround()
 	end
 	if mod.HoldDungeonHere then mod.HoldDungeonHere() end   -- (the dungeon you're in: Dungeons.lua)

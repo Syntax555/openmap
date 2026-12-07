@@ -1,5 +1,11 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Fixed
+
+- Quickly reopening the map gives its art a full second to load before OpenMap releases the textures it was holding. Turning off keep-warm also stops any pending loads.
+
 ## v0.8.17 (2026-12-05)
 
 ### New
