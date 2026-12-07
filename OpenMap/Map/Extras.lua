@@ -999,8 +999,9 @@ local function WarmHold()
 	if not ok then geterrorhandler()(err) return end
 	for i, file in ipairs(files) do
 		local t = WarmSlot(warmTex, i)
-		t:SetTexture(file)
-		t:Show()
+		-- A quick reopen and close can leave this file held in the same slot.
+		if t:GetTexture() ~= file then t:SetTexture(file) end
+		if not t:IsShown() then t:Show() end
 	end
 	for i = #files + 1, warmN do warmTex[i]:SetTexture(nil) warmTex[i]:Hide() end
 	warmN = #files

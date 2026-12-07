@@ -125,6 +125,63 @@ class BakedBuildTests(unittest.TestCase):
         self.assertEqual(set(self.dirs().values()), {"Tex/MapZones/"})
 
 
+class WarmHoldTests(unittest.TestCase):
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute("""
+            warmN, warmTex = 0, {}
+            writes, shows = 0, 0
+            warmFrame = { Show = function() end }
+            files = {}
+            mod = { db = {} }
+            ns = { MapStitch = { IsBuilt = function() return true end,
+                Root = function() return {} end } }
+            function WarmCollect(_, out)
+                for i, file in ipairs(files) do out[i] = file end
+            end
+            function geterrorhandler() return error end
+            function WarmSlot(list, i)
+                if not list[i] then
+                    list[i] = { GetTexture = function(self) return self.file end,
+                        IsShown = function(self) return self.shown end,
+                        SetTexture = function(self, file) writes = writes + 1 self.file = file end,
+                        Show = function(self) shows = shows + 1 self.shown = true end,
+                        Hide = function(self) self.shown = false end }
+                end
+                return list[i]
+            end
+        """)
+        source = chunk(EXTRAS, r"\nlocal function WarmHold\(\)\n.*?\nend\n", "WarmHold")
+        self.lua.execute(source.replace("local function WarmHold", "function WarmHold", 1))
+        self.lua.execute("files = { 'A', 'B', 'C' } WarmHold()")
+        self.assertEqual(self.lua.eval("writes"), 3)
+        self.assertEqual(self.lua.eval("warmN"), 3)
+        self.lua.execute("writes, shows = 0, 0")
+
+    def test_unchanged_view_does_not_reassign_held_textures(self):
+        self.lua.execute("WarmHold()")
+        self.assertEqual(self.lua.eval("writes"), 0)
+        self.assertEqual(self.lua.eval("shows"), 0)
+        self.assertEqual(self.lua.eval("warmN"), 3)
+
+    def test_changed_view_updates_only_changed_and_surplus_slots(self):
+        self.lua.execute("files = { 'A', 'D' } WarmHold()")
+        self.assertEqual(self.lua.eval("writes"), 2)
+        self.assertEqual(self.lua.eval("warmN"), 2)
+        self.assertTrue(self.lua.eval("warmTex[2].file == 'D' and warmTex[3].file == nil"))
+        self.assertFalse(self.lua.eval("warmTex[3].shown"))
+        self.lua.execute("files = { 'A', 'D', 'E' } writes, shows = 0, 0 WarmHold()")
+        self.assertEqual(self.lua.eval("writes"), 1)
+        self.assertEqual(self.lua.eval("warmN"), 3)
+        self.assertTrue(self.lua.eval("warmTex[3].file == 'E' and warmTex[3].shown"))
+
+    def test_hidden_slot_is_shown_again_without_reassigning_its_file(self):
+        self.lua.execute("warmTex[1]:Hide() WarmHold()")
+        self.assertEqual(self.lua.eval("writes"), 0)
+        self.assertEqual(self.lua.eval("shows"), 1)
+        self.assertTrue(self.lua.eval("warmTex[1].shown"))
+
+
 class WarmCollectTests(unittest.TestCase):
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
