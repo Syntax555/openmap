@@ -1,5 +1,13 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Fixed
+
+- **Waypoints in combat**: Ctrl-click shows the game's pin on OpenMap right away. Following an OpenMap
+  pin also shows the new destination even if a previous waypoint is still active. The game gets the
+  last choice when combat ends, so the quest tracker can update safely.
+
 ## v0.8.19 (2026-12-13)
 
 ### Fixed

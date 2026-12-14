@@ -76,9 +76,14 @@ class CallSiteTests(unittest.TestCase):
 
     def test_ctrl_clicks_waypoint_in_a_fight_waits(self):
         own = function(NAV, "function mod.OwnViewWaypoint()")
-        self.assertIn('ns.OutOfCombat("waypoint", function()', own)
-        before = own.split('ns.OutOfCombat("waypoint"')[0]
-        self.assertNotIn("C_Map.SetUserWaypoint, UiMapPoint", before)
+        self.assertNotIn("SetUserWaypoint", own)
+        self.assertIn("WriteWaypoint(zone, zx, zy, true)", own)
+        write = function(NAV, "local function WriteWaypoint(mapID, x, y, follow)")
+        before = write.split("pcall(C_Map.SetUserWaypoint")[0]
+        self.assertIn("if InCombatLockdown() or Holding() then", before)
+        self.assertIn("Hold({ mapID, x, y,", before)
+        put = function(NAV, "local function PutHeld()")
+        self.assertLess(put.index('ns.OutOfCombat("waypoint", function()'), put.index("pcall(C_Map.SetUserWaypoint"))
 
     def test_every_other_waypoint_call_out_of_a_fight(self):
         for name, src in (("Nav.lua", NAV), ("Pins.lua", PINS)):
