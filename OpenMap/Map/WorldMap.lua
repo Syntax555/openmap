@@ -2233,7 +2233,16 @@ local function Setup()
 			-- "Center on player, keep zoom" kept you at your zoom in your own zone, the quest off screen: #255)
 			if u and (not live or PickMap(u, v, zoom, id) ~= id) then
 				local aw, ah = S.ArtSize(id)
-				if aw then SetView(math.min(sc:GetWidth() / aw, sc:GetHeight() / ah), 0.5, 0.5) end
+				if not aw then return end
+				local scale = math.min(sc:GetWidth() / aw, sc:GetHeight() / ah)
+				-- ResetView may have just fitted this map. A second SetView rescales every addon's pins.
+				-- Both the view and its destination must match, or the map could move off the quest again.
+				local value = ns.Safe.Value
+				if not live and not InCombatLockdown() and value(sc.currentScale) == scale
+					and value(sc.targetScale) == scale and value(sc.zoomTarget) == scale
+					and value(sc.currentScrollX) == 0.5 and value(sc.currentScrollY) == 0.5
+					and value(sc.targetScrollX) == 0.5 and value(sc.targetScrollY) == 0.5 then return end
+				SetView(scale, 0.5, 0.5)
 			end
 		end)
 	end

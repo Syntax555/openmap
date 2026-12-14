@@ -434,18 +434,26 @@ local PLACE_MS = 8                      -- a library's whole refresh (every icon
 local LATE_MS = 3                       -- ... placed then, this many ms of them a frame (one opening tripped the
                                         --  game's "script ran too long" with Questie's hundreds: #433)
 
+-- A library places hundreds of icons in one refresh, all against the same view. Read it only
+-- when an icon needs it. A single icon added outside a refresh gets the live view.
+local function PinView(refresh)
+	if not mod.PinView then return end
+	if not refresh then return mod.PinView() end
+	if not refresh.view then refresh.view = { mod.PinView() } end
+	local view = refresh.view
+	return view[1], view[2], view[3], view[4]
+end
+
 -- a world point (normalized) in the view, or near it
-local function InView(wu, wv)
-	if not mod.PinView then return false end
-	local u, v, hu, hv = mod.PinView()
+local function InView(wu, wv, refresh)
+	local u, v, hu, hv = PinView(refresh)
 	if not u then return false end
 	return math.abs(wu - u) <= hu * VIEW_NEAR and math.abs(wv - v) <= hv * VIEW_NEAR
 end
 
 -- ... and on the view itself (no view known: taken as on it)
-local function OnView(wu, wv)
-	if not mod.PinView then return true end
-	local u, v, hu, hv = mod.PinView()
+local function OnView(wu, wv, refresh)
+	local u, v, hu, hv = PinView(refresh)
 	if not u then return true end
 	return math.abs(wu - u) <= hu and math.abs(wv - v) <= hv
 end
@@ -641,7 +649,7 @@ local function SetUpPins(name, pins)
 	-- icons OpenMap adds beyond the map's edge, off the view, in a refresh that already ran long (PLACE_MS): icon -> { the
 	-- map they're for, x, y, frame level type }, placed over the next frames (LATE_MS a frame). Kept while
 	-- the map is closed: an opening on the same zone doesn't refresh, so nothing would place them again
-	local late, refreshAt = {}, nil
+	local late, refresh = {}, nil
 	local lateFrame = CreateFrame("Frame")
 	lateFrame:Hide()
 	lateFrame:SetScript("OnUpdate", function(f)
@@ -715,10 +723,10 @@ local function SetUpPins(name, pins)
 		if not uiMapID and mtype == Enum.UIMapType.Continent and (data.worldMapShowFlag or SHOW_CURRENT) < SHOW_CONTINENT then return end
 		local profile = spec.questie and _G.Questie and Questie.db and Questie.db.profile
 		if profile and profile.hideIconsOnContinents and mtype == Enum.UIMapType.Continent then return end
-		if (x < -NEAR or x > 1 + NEAR or y < -NEAR or y > 1 + NEAR) and not InView(wu, wv) then return end
+		if (x < -NEAR or x > 1 + NEAR or y < -NEAR or y > 1 + NEAR) and not InView(wu, wv, refresh) then return end
 		-- (those on the view are placed now: a pan onto the next zone refreshes it all, and they'd blink)
-		if refreshAt and (x < 0 or x > 1 or y < 0 or y > 1) and debugprofilestop() - refreshAt > PLACE_MS
-			and not OnView(wu, wv) then
+		if refresh and refresh.at and (x < 0 or x > 1 or y < 0 or y > 1) and debugprofilestop() - refresh.at > PLACE_MS
+			and not OnView(wu, wv, refresh) then
 			late[icon] = { mapID, x, y, data.frameLevelType }
 			lateFrame:Show()
 			return
@@ -733,9 +741,13 @@ local function SetUpPins(name, pins)
 		provider.RefreshAllData = function(self, ...)
 			local before = self:GetMap() and self:GetMap():GetMapID()
 			if before ~= count.mapID then count.placed, count.ours, count.moved, count.mapID = 0, 0, 0, before end
-			refreshAt = debugprofilestop and debugprofilestop()
-			local a, b, c = mod.TimeAfter(spec.questie and "Questie's icons placed" or "map pins placed", Refresh, self, ...)
-			refreshAt = nil
+			-- A nested or failed refresh mustn't leave its view or its time on the next icon.
+			local outer = refresh
+			refresh = { at = debugprofilestop and debugprofilestop() }
+			local part = spec.questie and "Questie's icons placed" or "map pins placed"
+			local ok, a, b, c = pcall(mod.TimeAfter, part, Refresh, self, ...)
+			refresh = outer
+			if not ok then error(a, 0) end
 			if spec.questie then LiftQuestie() end   -- (the ones it kept from before: not handled again)
 			return a, b, c
 		end

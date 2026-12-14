@@ -1,5 +1,13 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Improved
+
+- **Opening a quest from the tracker** skips a second rescale of all icons when the quest's map
+  already fits. OpenMap also checks the map's bounds once for a group of icons from neighbouring
+  zones instead of once for each icon.
+
 ## v0.8.19 (2026-12-13)
 
 ### Fixed

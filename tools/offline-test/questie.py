@@ -337,9 +337,12 @@ class PlacedOverFrames(unittest.TestCase):
             part(r"\nlocal SHOW_CURRENT = [^\n]*\n"),
             part(r"\nlocal SHOW_CONTINENT = [^\n]*\n"),
             part(r"\nlocal NEAR = [^\n]*\n"),
+            part(r"\nlocal VIEW_NEAR = [^\n]*\n"),
             part(r"\nlocal PLACE_MS = [^\n]*\n"),
             part(r"\nlocal LATE_MS = [^\n]*\n"),
-            part(r"\nlocal function OnView\(wu, wv\).*?\nend\n"),
+            part(r"\nlocal function PinView\(refresh\).*?\nend\n"),
+            part(r"\nlocal function InView\(wu, wv, refresh\).*?\nend\n"),
+            part(r"\nlocal function OnView\(wu, wv, refresh\).*?\nend\n"),
             part(r"\nlocal function SetUpPins\(name, pins\).*?\nend\n"),
         ])
         self.lua.execute("""
@@ -370,7 +373,8 @@ class PlacedOverFrames(unittest.TestCase):
             mod = { IsStitched = function() return true end, TimeAfter = function(_, fn, ...) return fn(...) end,
                 FromWorld = function(_, u, v) return u, v end }
             half = 0.5                                   -- the view: this zone's map, and this far round its middle
-            function mod.PinView() return 0.5, 0.5, half, half end
+            reads = 0
+            function mod.PinView() reads = reads + 1 return 0.5, 0.5, half, half end
             S = { WORLD = 947, Rect = function() return 0, 1, 0, 1 end }
             C_Map = { GetMapInfo = function() return { mapType = 3 } end }
             Enum = { UIMapType = { Continent = 2 } }
@@ -380,7 +384,6 @@ class PlacedOverFrames(unittest.TestCase):
             function HookQuestieOrder() end
             function LiftQuestie() end
             function Lift() end
-            function InView() return true end
             pinTemplates, questie = {}, { placed = 0, ours = 0, moved = 0 }
             -- the library: 2 icons on this zone's map, 20 on the next one's (beyond its right edge); its own
             -- HandlePin places none of them (as HereBeDragons does on the stitched map, #10)
@@ -398,10 +401,69 @@ class PlacedOverFrames(unittest.TestCase):
                 for _, icon in ipairs(inside) do self:HandlePin(icon, icons[icon]) end
                 for _, icon in ipairs(outside) do self:HandlePin(icon, icons[icon]) end
             end
+            function Refresh(radius, n)
+                half, acquired, reads = radius, {}, 0
+                -- Outside the map's margin, so the view decides which of them to place.
+                for i = 1, n do
+                    outside[i] = outside[i] or Icon(1.6)
+                    icons[outside[i]].mapX = 1.6
+                end
+                for icon in pairs(icons) do icon.parent = nil end
+                lib.worldmapProvider:RefreshAllData()
+            end
             function Placed(list) local n = 0 for _, icon in ipairs(list) do n = n + (acquired[icon] or 0) end return n end
         """ + code + "\nSetUp, LATE = SetUpPins, LATE_MS\n")
         self.assertEqual(self.lua.eval("SetUp('Questie', lib)"), "done")   # (with the map open: refreshed already)
         self.lua.execute("lateFrame = frames[1]")
+
+    def test_one_view_per_refresh_even_when_the_placement_budget_runs_out(self):
+        self.lua.execute("Refresh(0.5, 600)")
+        self.assertEqual(self.lua.eval("Placed(outside)"), 0)
+        self.assertEqual(self.lua.eval("reads"), 1)
+        self.lua.execute("Refresh(1.2, 600)")
+        self.assertEqual(self.lua.eval("Placed(outside)"), 600)
+        self.assertEqual(self.lua.eval("reads"), 1)
+
+    def test_no_clock_and_no_view(self):
+        self.lua.execute("debugprofilestop = nil Refresh(0.8, 20)")
+        self.assertEqual(self.lua.eval("Placed(outside)"), 20)  # near the view, no time limit
+        self.assertEqual(self.lua.eval("reads"), 1)
+        self.lua.execute("function mod.PinView() reads = reads + 1 end Refresh(0.8, 20)")
+        self.assertEqual(self.lua.eval("Placed(outside)"), 0)
+        self.assertEqual(self.lua.eval("reads"), 1)
+
+    def test_nested_refresh_keeps_the_outer_view(self):
+        self.lua.execute("""
+            function mod.TimeAfter(_, fn, provider, nested)
+                local function place(i) provider:HandlePin(outside[i], icons[outside[i]]) end
+                if nested then place(2) return end
+                place(1)
+                half = 1.2
+                provider:RefreshAllData(true)
+                half = 0.5
+                place(3)
+            end
+            Refresh(0.5, 20)
+        """)
+        self.assertEqual(self.lua.eval("reads"), 2)
+        self.assertEqual(self.lua.eval("Placed(outside)"), 1)
+        self.assertEqual(self.lua.eval("acquired[outside[2]]"), 1)
+
+    def test_single_icons_after_a_failed_refresh_use_the_live_view_and_do_not_wait(self):
+        self.lua.execute("""
+            local timed = mod.TimeAfter
+            mod.TimeAfter = function(...) timed(...) error("pin failure", 0) end
+            ok, failure = pcall(Refresh, 0.5, 20)
+            mod.TimeAfter = timed
+            half = 0.8
+            lib.worldmapProvider:HandlePin(outside[1], icons[outside[1]])
+            half = 0.5
+            lib.worldmapProvider:HandlePin(outside[2], icons[outside[2]])
+        """)
+        self.assertFalse(self.lua.eval("ok"))
+        self.assertEqual(self.lua.eval("failure"), "pin failure")
+        self.assertEqual(self.lua.eval("acquired[outside[1]]"), 1)
+        self.assertIsNone(self.lua.eval("acquired[outside[2]]"))
 
     def test_on_the_map_at_once_beyond_its_edge_over_frames(self):
         self.assertEqual(self.lua.eval("Placed(inside)"), 2)

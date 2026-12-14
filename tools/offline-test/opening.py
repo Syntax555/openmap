@@ -292,6 +292,53 @@ class ResetViewTests(unittest.TestCase):
             function SetView(...) fitted = { ... } end
         """ + WORLDMAP[start:end] + "\nreset = ResetView")
 
+    def open_from_tracker(self):
+        # Questie opens the map, then Blizzard shows the details before the first frame is drawn.
+        hook = chunk(WORLDMAP, r"\n\tif QuestMapFrame_ShowQuestDetails then\n.*?\n\tend\n", "quest details")
+        fit = chunk(WORLDMAP, r"\nlocal function SetView\(scale, x, y\).*?\nend\n", "set view")
+        self.lua.execute("""
+            live, active, fight, rescales = nil, true, false, 0
+            ns = { Safe = { Value = function(v) return v end, Finite = function() return true end } }
+            own, BLOB_PINS = {}, {}
+            local function noop() end
+            Before, After, Clock, Clocked = noop, noop, noop, noop
+            sc.mapID = 1443
+            sc.Child = { SetScale = noop, GetRect = noop }
+            sc.scrollXExtentsMin, sc.scrollYExtentsMin, sc.scrollXExtentsMax, sc.scrollYExtentsMax = 0, 0, 1, 1
+            sc.CalculateScrollExtents, sc.SetNormalizedHorizontalScroll, sc.SetNormalizedVerticalScroll = noop, noop, noop
+            sc.MarkAreaTriggersDirty, sc.MarkViewRectDirty = noop, noop
+            function sc:GetWidth() return 800 end
+            function map:GetMapID() return sc.mapID end
+            function map:OnCanvasScaleChanged() rescales = rescales + 1 end
+            function InCombatLockdown() return fight end
+            function QuestMapFrame_ShowQuestDetails() end
+            function hooksecurefunc(_, fn) showDetails = fn end
+        """ + fit + """
+            _G.SetView = SetView
+            reset(sc)
+            QuestMapFrame = { DetailsFrame = { questMapID = sc.mapID } }
+        """ + hook)
+
+    def test_tracker_click_fits_the_same_whole_map_only_once(self):
+        self.open_from_tracker()
+        self.lua.execute("showDetails()")
+        self.assertEqual(1, self.lua.eval("rescales"))
+
+    def test_quest_details_still_fit_a_changed_or_moving_view(self):
+        for change in ("sc.GetWidth = function() return 700 end", "sc.currentScrollX = .4", "sc.targetScrollY = .6",
+                       "sc.currentScale = nil", "sc.targetScale = 1", "sc.zoomTarget = 1"):
+            with self.subTest(change=change):
+                self.open_from_tracker()
+                self.lua.execute(change + "; showDetails()")
+                self.assertEqual(2, self.lua.eval("rescales"))
+                self.assertEqual(.5, self.lua.eval("sc.targetScrollY"))
+
+    def test_quest_details_in_combat_still_queue_the_view(self):
+        self.open_from_tracker()
+        self.lua.execute("fight = true showDetails()")
+        self.assertEqual(1, self.lua.eval("rescales"))
+        self.assertEqual(1443, self.lua.eval("waitingView.mapID"))
+
     def test_same_map_refresh_keeps_the_drawn_view(self):
         self.lua.execute("""
             sc.mapID = 1429
