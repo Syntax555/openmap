@@ -17,13 +17,13 @@ NAV = (Path(__file__).resolve().parents[2] / "OpenMap" / "Map" / "Nav.lua").read
 
 class ZoneWaypointTests(unittest.TestCase):
     def setUp(self):
-        m = re.search(r"\nlocal zoning = false\nfunction mod\.ZoneWaypoint\(\)\n.*?\nend\n", NAV, re.S)
-        self.assertIsNotNone(m, "mod.ZoneWaypoint in Nav.lua")
+        code = NAV[NAV.index("local zoning = false"):NAV.index("-- the zone under the cursor and the point on it")]
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute(r"""
             Enum = { UIMapType = { Continent = 2, Zone = 3 } }
             fight = false
             function InCombatLockdown() return fight end
+            function Holding() return false end
             -- the waypoint as Blizzard set it: on the continent (1415), at its own clamped point
             wp = { 1415, 0.9, 0.5 }
             set, tracked = {}, false
@@ -31,7 +31,7 @@ class ZoneWaypointTests(unittest.TestCase):
             C_Map = {
                 GetMapInfo = function(id) return { mapType = id == 1415 and 2 or 3 } end,
                 CanSetUserWaypointOnMap = function(id) return id ~= 1415 end,
-                SetUserWaypoint = function(p) set[#set + 1] = p wp = { p.id, p.x, p.y } end,
+                SetUserWaypoint = function(p) set[#set + 1] = p wp = { p.id, p.x, p.y } return true end,
             }
             C_SuperTrack = { SetSuperTrackedUserWaypoint = function(on) tracked = on end }
             UiMapPoint = { CreateFromCoordinates = function(id, x, y) return { id = id, x = x, y = y } end }
@@ -45,7 +45,7 @@ class ZoneWaypointTests(unittest.TestCase):
             function mod.CursorWorld() return 0.3, 0.4 end
             function mod.ToWorld(id, x, y) return x, y end
             function mod.FromWorld(id, u, v) return (u % 0.5) * 2, v end
-        """ + m.group(0))
+        """ + code)
 
 
     def test_in_a_fight_left_as_the_game_set_it(self):

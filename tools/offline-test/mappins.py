@@ -251,7 +251,7 @@ class NavTests(unittest.TestCase):
             C_Map = {
                 HasUserWaypoint = function() return wp ~= nil end,
                 GetUserWaypoint = function() return wp and { uiMapID = wp[1], position = { x = wp[2], y = wp[3] } } end,
-                SetUserWaypoint = function(p) writing() sets = sets + 1 wp = { p.id, p.x, p.y } end,
+                SetUserWaypoint = function(p) writing() sets = sets + 1 wp = { p.id, p.x, p.y } return true end,
                 ClearUserWaypoint = function() writing() wp = nil end,
                 GetMapInfo = function(id) return { mapType = id == 1415 and 2 or 3, name = "zone" } end,
                 CanSetUserWaypointOnMap = function(id) return id ~= 947 end,
@@ -401,6 +401,47 @@ class NavTests(unittest.TestCase):
         self.assertEqual(self.lua.eval("wp[1]"), 1436)
         self.assertFalse(self.lua.eval("tracked"))
 
+    def test_another_addons_newer_waypoint_survives_a_pending_set_clear_or_toggle(self):
+        self.lua.execute("""
+            for _, action in ipairs({ "set", "clear", "toggle", "cancel" }) do
+                fight, ctrl, tracked, wp = true, action == "clear", true, { 1429, 0.1, 0.2 }
+                if action == "set" or action == "cancel" then assert(mod.OwnViewWaypoint()) else PinClick() end
+                wp = { 1429, 0.7, 0.8 }
+                mod.ZoneWaypoint()
+                RefreshWaypoint()
+                if action == "cancel" then ctrl = true PinClick() end
+                endFight()
+                assert(wp and wp[2] == 0.7 and tracked and sets == 0, action)
+                assert(shown and pinX == 0.7 and pinY == 0.8, action)
+            end
+        """)
+
+    def test_rejected_waypoint_does_not_start_tracking_the_old_one(self):
+        self.lua.execute("""
+            fight, tracked = true, false
+            function C_Map.SetUserWaypoint() writing() return false end
+            assert(mod.OwnViewWaypoint())
+            endFight()
+            assert(not mod.OwnViewWaypoint())
+            assert(not tracked and pinX == wp[2] and pinY == wp[3])
+        """)
+
+    def test_deferred_continent_waypoint_ignores_the_cursor_at_combat_end(self):
+        self.lua.execute("""
+            fight = true
+            function S.ChainAt(u) return u > 0.5 and { 947, 1415 } or { 947, 1415, 1429 } end
+            assert(mod.OwnViewWaypoint())
+            function mod.CursorWorld() return 0.15, 0.73 end
+            local set = C_Map.SetUserWaypoint
+            function C_Map.SetUserWaypoint(p)
+                local ok = set(p)
+                mod.ZoneWaypoint()  -- USER_WAYPOINT_UPDATED fires inside SetUserWaypoint
+                return ok
+            end
+            endFight()
+            assert(sets == 1 and wp[1] == 1415 and math.abs(wp[2] - 0.2) < 1e-8 and wp[3] == 0.4)
+        """)
+
     # the controller view up (#477): OpenMap's writes held till the map closes, a newer choice dropping a held one
     def pad_view(self):
         self.lua.execute("""
@@ -417,6 +458,19 @@ class NavTests(unittest.TestCase):
         self.lua.execute("mapOpen = false onHide()")
         self.assertEqual((self.lua.eval("sets"), self.lua.eval("wp[1]")), (1, 1436))
         self.assertTrue(self.lua.eval("tracked"))
+
+    def test_controller_map_first_opened_before_combat_ends(self):
+        self.pad_view()
+        self.lua.execute("""
+            mapOpen, fight = false, true
+            mod.TrackPoint(1436, 0.3, 0.4)
+            mapOpen = true
+            endFight()
+            assert(sets == 0)
+            mapOpen = false
+            onHide()
+            assert(sets == 1 and wp[1] == 1436)
+        """)
 
     def test_pad_view_put_back_and_taken_off_held(self):
         self.pad_view()

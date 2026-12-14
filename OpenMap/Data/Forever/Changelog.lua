@@ -5,7 +5,7 @@ local _, ns = ...
 
 ns.MapChangelog = {
 	{ version = "Unreleased", date = "", heads = { [1] = "Fixed", }, items = {
-		"|cff6e2c0aWaypoints in combat|r: Ctrl-click shows the game's pin on OpenMap right away. Following an OpenMap pin also shows the new destination even if a previous waypoint is still active. The game gets the last choice when combat ends, so the quest tracker can update safely.",
+		"|cff6e2c0aWaypoints in combat|r appear on OpenMap as soon as you Ctrl-click or follow a pin. When combat ends, OpenMap sends your last choice to the game unless another addon has changed the waypoint in the meantime.",
 	} },
 	{ version = "v0.8.19", date = "2026-12-13", heads = { [1] = "New", [2] = "Fixed", }, items = {
 		"|cff6e2c0aThe new raids' entrances on the map|r: Hyjal Summit by Nordrassil on Mount Hyjal, and the Barrow Deeps in Mount Hyjal's Tainted Foothills and in Winterspring, south of Lake Kel'Theril (#717, reported by D4rd0). The game's tables don't place them yet: the spots are from Icy Veins' entrance guides. The Barrow Deeps' third way in is inside Blackmaw Hold, behind its last boss.",
