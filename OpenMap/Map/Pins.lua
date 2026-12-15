@@ -85,11 +85,15 @@ function mod.PinAt(mapID, x, y)
 	end
 end
 
-local function Followed(p)
-	if not mod.WaypointPoint then return false end
-	local mapID, x, y = mod.WaypointPoint()
-	return mapID and x and Same(p, mapID, x, y) or false
+-- Read once per refresh, even when there is no waypoint (false, with nil for not read yet).
+local function Waypoint()
+	if mod.WaypointPoint then
+		local mapID, x, y = mod.WaypointPoint()
+		if mapID and x and y then return mapID, x, y end
+	end
+	return false
 end
+local function Followed(p) return Same(p, Waypoint()) end
 
 local function Add(mapID, x, y, note, color, from)
 	local db = DB()
@@ -184,21 +188,28 @@ end
 
 function mod.RefreshPins()
 	if not set then return end
+	local hadPins = #set.pins > 0
+	local mapID, x, y
 	S.ClearPinSet(set)
 	for _, p in ipairs(DB().list) do
 		if S.Rect(p.map) then
+			if mapID == nil then mapID, x, y = Waypoint() end
 			local u, v = mod.ToWorld(p.map, p.x, p.y)
-			local pin = S.AddPin(set, u, v, PinLook(p, Followed(p)), p)
+			local pin = S.AddPin(set, u, v, PinLook(p, Same(p, mapID, x, y)), p)
 			pin:SetScript("OnEnter", PinEnter)
 			pin:SetScript("OnLeave", GameTooltip_Hide)
 			pin.OnClick = PinClick
 			pin.ctrlClick = true      -- (its own Ctrl-click: WorldMap.lua's OnPinMouseUp; the set's pins are its own)
 		end
 	end
-	S.SetPinSetOn(set, not mod.db.pinsHidden)
-	if list and list:IsShown() then RefreshList() end
-	if editor and editor:IsShown() and editor.pin then
-		editor.follow:SetText(Followed(editor.pin) and L["Stop following"] or L["Follow"])
+	-- Nav refreshes even an empty set on each map change. A toggle runs decluttering at once (#780).
+	local on = not mod.db.pinsHidden
+	if hadPins or #set.pins > 0 or set.on ~= on then S.SetPinSetOn(set, on) end
+	local editing = editor and editor:IsShown() and editor.pin
+	if editing and mapID == nil then mapID, x, y = Waypoint() end
+	if list and list:IsShown() then RefreshList(mapID, x, y) end
+	if editing then
+		editor.follow:SetText(Same(editing, mapID, x, y) and L["Stop following"] or L["Follow"])
 		ShowDrawing()
 	end
 end
@@ -666,8 +677,9 @@ end
 -- The list
 --------------------------------------------------------------------------------
 
-RefreshList = function()
+RefreshList = function(mapID, x, y)
 	local pins = DB().list
+	if mapID == nil and #pins > 0 then mapID, x, y = Waypoint() end
 	list.head:SetFormattedText(L["Map pins (%d)"], #pins)
 	list.empty:SetShown(#pins == 0)
 	list.offset = math.max(0, math.min(list.offset or 0, #pins - ROWS))
@@ -679,7 +691,7 @@ RefreshList = function()
 			row.dot:SetColorTexture(c[2] or 1, c[3] or 0.82, c[4] or 0.25)
 			local drawn = mod.SketchCount and mod.SketchCount(p.id) > 0
 			row.text:SetText(("%s%s%s%s"):format(ZoneName(p.map), p.note ~= "" and (" · |cffffffff" .. p.note .. "|r") or "",
-				drawn and (" |cffe6c27a(" .. L["drawing"] .. ")|r") or "", Followed(p) and (" |cff80f070(" .. L["followed"] .. ")|r") or ""))
+				drawn and (" |cffe6c27a(" .. L["drawing"] .. ")|r") or "", Same(p, mapID, x, y) and (" |cff80f070(" .. L["followed"] .. ")|r") or ""))
 		end
 		row:SetShown(p ~= nil)
 	end
