@@ -1,5 +1,13 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Improved
+
+- **Minimap detail** takes less work as you pan and zoom. The map skips tiles beyond its edges
+  and releases hidden tiles after the transition. “Minimap in the gaps” reuses tiles already in
+  view and skips loading its masks while turned off.
+
 ## v0.8.19 (2026-12-13)
 
 ### New
