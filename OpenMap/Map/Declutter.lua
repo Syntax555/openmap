@@ -30,25 +30,20 @@ local MAX_ICON = 5 * CELL       -- padded screen px: at most 6 by 6 cells, even 
 local MAX_SCREEN = 65536        -- well beyond a screen's size or position in px
 local MAX_WORK = 65536          -- cell visits and box comparisons per pass
 
--- sets laid out first (the higher the rank); NEVER: always kept; SKIP: lines and areas, not icons
-local RANK = { waypoint = 100, ping = 100, group = 95, friends = 95, userpins = 90, notes = 90,
-	quests = 80, questoffers = 75, dungeons = 70, flight = 65, boats = 60, zeppelins = 60 }
-local FOREIGN = 85              -- other addons' icons: over OpenMap's quests' own
-local NEVER = { waypoint = true, ping = true, group = true, friends = true, userpins = true, notes = true }
+-- Lines and areas have no say in which icons move.
 local SKIP = { route = true, routes = true, questiepaths = true, sketch = true, sketchLive = true,
 	friendzones = true, exploreCount = true }
+local function Skip(key)
+	return SKIP[key] or key:sub(1, 7) == "explore"
+end
 -- the townsfolk, by kind (Townsfolk.lua's keys); a kind not here: 43
 local FOLK = { innkeeper = 57, classTrainer = 56, ammo = 55, repair = 54, banker = 53,
 	auctioneer = 52, mailbox = 51, stable = 50, petTrainer = 49, profTrainer = 44, vendor = 42,
 	spirit = 41, rare = 40 }
 
 local function RankOf(key)
-	if RANK[key] then return RANK[key] end
-	if key:sub(1, 3) == "tf_" then
-		local kind = key:sub(4)
-		return FOLK[kind] or (kind:sub(1, 5) == "prof_" and 45) or 43
-	end
-	return 10
+	local kind = key:sub(4)
+	return FOLK[kind] or (kind:sub(1, 5) == "prof_" and 45) or 43
 end
 
 -- hidden / back (hidden, not see-through: a region at alpha 0 still costs its full size to draw)
@@ -66,28 +61,29 @@ end
 
 -- A frame on the zoomed canvas can be enormous (#780). Only index icon-sized boxes.
 -- Bound the centre too, since adding 1 to a very large coordinate can leave it unchanged.
+local Value = ns.Safe.Value
 local function Box(f, limit)
 	local x, y = f:GetCenter()
-	local w, h = f:GetWidth(), f:GetHeight()
-	local s = f:GetEffectiveScale()
-	if not ns.Safe.Finite(x, y, w, h, s) or s <= 0 or w <= 0 or h <= 0 then return end
+	x, y = Value(x), Value(y)
+	if type(x) ~= "number" or type(y) ~= "number" then return end
+	local w, h, s = Value(f:GetWidth()), Value(f:GetHeight()), Value(f:GetEffectiveScale())
+	if type(w) ~= "number" or type(h) ~= "number" or type(s) ~= "number" or s <= 0 then return end
 	x, y = x * s, y * s
 	w, h = w * s + PAD, h * s + PAD
 	limit = limit or MAX_ICON
-	if math.abs(x) > MAX_SCREEN or math.abs(y) > MAX_SCREEN or w > limit or h > limit then return end
+	-- Positive bounds also exclude NaN and overflow from scaling.
+	if not (math.abs(x) <= MAX_SCREEN and math.abs(y) <= MAX_SCREEN
+		and w > PAD and w <= limit and h > PAD and h <= limit) then return end
 	local hw, hh = w / 2, h / 2
-	return x - hw, y - hh, x + hw, y + hh
+	return x - hw, y - hh, x + hw, y + hh, s
 end
 
--- an OpenMap icon moved off its place by (dx, dy) screen px (0, 0: back on it): two icons at one
--- NPC (an ammo vendor who repairs) side by side, not one hidden
+-- Remember the offset in the pin's own units, as SetPoint does. Its scale can change between passes.
 local function Shift(pin, dx, dy)
 	if (pin.omDX or 0) == dx and (pin.omDY or 0) == dy then return end
 	if not pin.anchor then return end
-	local s = pin:GetEffectiveScale()
-	if not ns.Safe.Finite(s) or s <= 0 then return end
 	pin:ClearAllPoints()
-	pin:SetPoint("CENTER", pin.anchor, "TOPLEFT", dx / s, dy / s)
+	pin:SetPoint("CENTER", pin.anchor, "TOPLEFT", dx, dy)
 	pin.omDX, pin.omDY = dx, dy
 end
 -- where to try an icon, in its own widths from its place: on it, then round it
@@ -102,7 +98,7 @@ end
 -- (kept between passes and refilled, not made anew: a pass makes no garbage)
 local grid, buckets, nUsed = {}, {}, 0  -- reuse the same buckets as the view moves
 local boxes, nBoxes = {}, 0
-local list, nList, pool = {}, 0, {}     -- the icons to lay out this pass ({ pin, rank, order, never }), pooled
+local list, nList, pool = {}, 0, {}     -- { pin, rank, order, scale, x0, y0, x1, y1 }
 local function Clear()
 	for key, c in pairs(grid) do
 		for j = #c, 1, -1 do c[j] = nil end
@@ -114,8 +110,15 @@ end
 -- Clip only the grid search to the padded view. Moves still use the icon's full width.
 -- Once the budget runs out, leave the remaining icons in place until the next pass.
 local left, bottom, right, top, remaining
+local function InBounds(x0, y0, x1, y1)
+	return x1 > left and y1 > bottom and x0 < right and y0 < top
+end
+-- A pin may straddle an edge at its own place. Don't move its centre past the edge.
+local function Inside(x, y)
+	return x >= left + PAD / 2 and x <= right - PAD / 2 and y >= bottom + PAD / 2 and y <= top - PAD / 2
+end
 local function Cells(x0, y0, x1, y1)
-	if remaining <= 0 or x1 < left or y1 < bottom or x0 > right or y0 > top then return end
+	if remaining <= 0 or not InBounds(x0, y0, x1, y1) then return end
 	local l, b = math.floor(math.max(x0, left) / CELL), math.floor(math.max(y0, bottom) / CELL)
 	local r, t = math.floor(math.min(x1, right) / CELL), math.floor(math.min(y1, top) / CELL)
 	remaining = remaining - (r - l + 1) * (t - b + 1)
@@ -124,7 +127,8 @@ end
 -- (folk: a townsfolk icon's place; only the other icons' boxes count, the townsfolk's own don't hide it)
 local function Free(x0, y0, x1, y1, folk)
 	local gx0, gy0, gx1, gy1 = Cells(x0, y0, x1, y1)
-	if not gx0 then return true end
+	-- A trial position beyond the clipped edge would take the icon out of sight.
+	if not gx0 then return remaining <= 0 end
 	for gx = gx0, gx1 do
 		for gy = gy0, gy1 do
 			local c = grid[gx * 65536 + gy]
@@ -160,11 +164,20 @@ local function Take(x0, y0, x1, y1, folk)
 		end
 	end
 end
-local function Add(pin, rank, order, never)
+local function Add(pin, rank, order)
+	local x0, y0, x1, y1, scale = Box(pin)
+	if not x0 then Fade(pin, false) return end
+	if pin.omDX then
+		local dx, dy = pin.omDX * scale, pin.omDY * scale
+		x0, y0, x1, y1 = x0 - dx, y0 - dy, x1 - dx, y1 - dy
+	end
+	-- Stitch keeps cells well beyond the view. Leave hidden pins there hidden until they come back.
+	if not InBounds(x0, y0, x1, y1) then Shift(pin, 0, 0) return end
 	nList = nList + 1
 	local e = pool[nList]
 	if not e then e = {} pool[nList] = e end
-	e[1], e[2], e[3], e[4] = pin, rank, order, never
+	e[1], e[2], e[3], e[4] = pin, rank, order, scale
+	e[5], e[6], e[7], e[8] = x0, y0, x1, y1
 	list[nList] = e
 end
 -- whether a pin is in view: its cell's own note (Stitch's culling keeps cell.here), else the frame's
@@ -177,20 +190,28 @@ local function ByRank(a, b)
 	if a[2] ~= b[2] then return a[2] > b[2] end
 	return a[3] < b[3]
 end
+-- An addon's own geometry methods can fail while it recycles a pin.
+local function ForeignBox(f)
+	local ok, x0, y0, x1, y1 = pcall(Box, f)
+	if ok then return x0, y0, x1, y1 end
+end
 local function TakeForeign(pin)
-	if remaining > 0 and pin:IsVisible() and (ns.Safe.Value(pin:GetAlpha()) or 0) > 0.05 then
+	if remaining <= 0 or not pin:IsVisible() then return end
+	local alpha = Value(pin:GetAlpha())
+	if type(alpha) == "number" and alpha > 0.05 then
 		-- (a HereBeDragons pin's icon, where it has one: Questie on Forever has the pin's own GetCenter
 		-- answer nil, to keep its pins from the gamepad cursor)
 		local icon = pin.icon
 		local x0, y0, x1, y1
 		if type(icon) == "table" and icon.GetCenter and icon.GetWidth and icon.GetHeight and icon.GetEffectiveScale then
-			x0, y0, x1, y1 = Box(icon)
+			x0, y0, x1, y1 = ForeignBox(icon)
 		end
-		if not x0 then x0, y0, x1, y1 = Box(pin) end
+		if not x0 then x0, y0, x1, y1 = ForeignBox(pin) end
 		if x0 then Take(x0, y0, x1, y1) end
 	end
 end
 
+local wasOn = false
 local function Pass()
 	if not S.PinSets then return end
 	-- (the map closed: left as it is, laid out again when it opens, WorldMapFrame's OnShow below)
@@ -198,65 +219,70 @@ local function Pass()
 	if not (pinRoot and pinRoot:IsVisible()) then return end
 	local mode = mod.db and mod.db.declutter or "hide"
 	if mode == "off" then
-		-- every icon back as it was, on its place
-		for _, set in pairs(S.PinSets()) do
-			for _, pin in ipairs(set.pins) do
-				if pin.omClut then Fade(pin, false) end
-				if pin.omDX then Shift(pin, 0, 0) end
+		-- Restore once when switched off. Later pans have nothing to undo.
+		if not wasOn then return end
+		for key, set in pairs(S.PinSets()) do
+			if key:sub(1, 3) == "tf_" then
+				for _, pin in ipairs(set.pins) do
+					if pin.omClut then Fade(pin, false) end
+					if pin.omDX then Shift(pin, 0, 0) end
+				end
 			end
 		end
+		wasOn = false
 		return
 	end
+	wasOn = true
 	left, bottom, right, top = Box(pinRoot, MAX_SCREEN)
-	if not left then return end
-	remaining = MAX_WORK
-	-- other addons' icons first, as they are
-	if S.ForeignPins then S.ForeignPins(TakeForeign) end
-	-- OpenMap's, each set's in view, by rank
-	for key, set in pairs(S.PinSets()) do
-		if not SKIP[key] and key:sub(1, 7) ~= "explore" then
-			local shown = set.frame:IsVisible()
-			-- (only the townsfolk give way: dungeons, boats, zeppelins, flight masters, quests and your
-			-- own stay as they are, where they are, and are only in the townsfolk's way)
-			local rank, never = RankOf(key), NEVER[key] or key:sub(1, 3) ~= "tf_"
+	if not left then return false end
+	-- Only townsfolk give way. Don't even enumerate other addons' pins if none need placing.
+	local sets = S.PinSets()
+	for key, set in pairs(sets) do
+		if key:sub(1, 3) == "tf_" then
+			local shown, rank = set.frame:IsVisible(), RankOf(key)
 			for i, pin in ipairs(set.pins) do
-				-- (one hidden by an earlier pass is still a candidate: omClut)
-				-- (in view first: a table lookup, where IsShown on each of thousands of townsfolk is a call)
 				if shown and InView(pin) and (pin.omClut or pin:IsShown()) then
-					Add(pin, rank, i, never)
-				elseif pin.omDX or (never and pin.omClut) then
-					-- (out of view: on its place; a townsfolk one put aside stays so till a pass has it in view)
-					if never then Fade(pin, false) end
+					Add(pin, rank, i)
+				elseif pin.omDX then
 					Shift(pin, 0, 0)
 				end
 			end
 		end
 	end
-	table.sort(list, ByRank)
+	if nList == 0 then return end
+	remaining = MAX_WORK
+	if S.ForeignPins then S.ForeignPins(TakeForeign) end
+	-- Fixed icons all block townsfolk, regardless of the order in which they're added.
+	for key, set in pairs(sets) do
+		if key:sub(1, 3) ~= "tf_" and not Skip(key) and set.frame:IsVisible() then
+			for _, pin in ipairs(set.pins) do
+				if remaining <= 0 then break end
+				if InView(pin) and pin:IsShown() then
+					local x0, y0, x1, y1 = Box(pin)
+					if x0 then Take(x0, y0, x1, y1) end
+				end
+			end
+		end
+	end
+	if mode == "move" then table.sort(list, ByRank) end
 	for n = 1, nList do
 		local e = list[n]
-		local pin = e[1]
-		if pin.omDX and (e[4] or mode ~= "move") then Shift(pin, 0, 0) end
-		local x0, y0, x1, y1 = Box(pin)
-		if not x0 then
-			Fade(pin, false)
-		elseif e[4] then
-			Fade(pin, false)
-			Take(x0, y0, x1, y1)
-		elseif mode ~= "move" then
+		local pin, scale, x0, y0, x1, y1 = e[1], e[4], e[5], e[6], e[7], e[8]
+		if mode ~= "move" then
 			-- Townsfolk never hide each other. Only "move" needs their boxes in the grid.
+			if pin.omDX then Shift(pin, 0, 0) end
 			Fade(pin, not Free(x0, y0, x1, y1))
 		else
-			-- (its box on its own place: less the shift it has now)
-			local ox, oy = pin.omDX or 0, pin.omDY or 0
-			x0, y0, x1, y1 = x0 - ox, y0 - oy, x1 - ox, y1 - oy
 			local w, h = x1 - x0, y1 - y0
 			local placed
 			for _, t in ipairs(TRY) do
 				if remaining <= 0 then break end
 				local dx, dy = t[1] * w, t[2] * h
-				if Free(x0 + dx, y0 + dy, x1 + dx, y1 + dy) and remaining >= 0 then
-					Shift(pin, dx, dy)
+				if Free(x0 + dx, y0 + dy, x1 + dx, y1 + dy) and remaining >= 0
+					and (t == TRY[1] or Inside(x0 + w / 2 + dx, y0 + h / 2 + dy)) then
+					local sx, sy = dx / scale, dy / scale
+					if not ns.Safe.Finite(sx, sy) then break end
+					Shift(pin, sx, sy)
 					Fade(pin, false)
 					Take(x0 + dx, y0 + dy, x1 + dx, y1 + dy, true)
 					placed = true
@@ -279,48 +305,51 @@ end
 -- a pass once things are still
 local driver = CreateFrame("Frame")
 driver:Hide()
-local at = 0
+local at, running = 0, false
 local function Dirty()
+	-- A newly added or discovered pin may already be hidden while waiting for this pass.
+	wasOn = wasOn or not mod.db or mod.db.declutter ~= "off"
 	at = GetTime()
 	driver:Show()
 end
-local function Run()
+local function Run(immediate)
+	if running then Dirty() return end  -- (a pin's OnShow or OnHide can itself change a set)
+	running, at = true, nil
 	driver:Hide()
-	local ok, err = pcall(Pass)
+	local ok, result = pcall(Pass)
 	Clear()   -- (release the pins and cells even if a frame failed partway through)
-	if not ok then geterrorhandler()(err) end
+	running = false
+	if not ok then geterrorhandler()(result)
+	elseif immediate and result == false then Dirty() end   -- the map may open before it has a size
 end
 driver:SetScript("OnUpdate", function()
-	if GetTime() - at >= REST then Run() end
+	if at and GetTime() - at >= REST then Run() end
 end)
 S.Declutter = Dirty
 
 -- what moves or changes the icons: the zoom, the view, icons added or taken away, sets on or off
-local function After(name, pinFn)
+local function After(name, changed)
 	local orig = S[name]
 	if type(orig) ~= "function" then return end
 	S[name] = function(...)
+		local dirty = not changed or changed(...)
 		local a, b, c, d = orig(...)
-		if pinFn and a then pinFn(a) end
-		Dirty()
+		if dirty then Dirty() end
 		return a, b, c, d
 	end
 end
 After("SetZoom")
 After("Cull")
+After("RefreshFound")
 -- (a pooled one, faded or moved before: AddPin has put it back on its new place; a townsfolk one waits
 -- for the pass, not shown till then: #690)
-local folkSet = setmetatable({}, { __mode = "k" })   -- set -> whether it's a townsfolk kind's
-local function IsFolk(set)
-	local folk = folkSet[set]
-	if folk == nil then
-		folk = false
-		for key, s in pairs(S.PinSets()) do
-			if s == set then folk = key:sub(1, 3) == "tf_" and not NEVER[key] break end
-		end
-		folkSet[set] = folk
+local keys = setmetatable({}, { __mode = "k" })
+local function Key(set)
+	if keys[set] then return keys[set] end
+	for key, s in pairs(S.PinSets()) do
+		if s == set then keys[set] = key return key end
 	end
-	return folk
+	return ""
 end
 do
 	local orig = S.AddPin
@@ -328,10 +357,12 @@ do
 		S.AddPin = function(set, ...)
 			local pin, b, c, d = orig(set, ...)
 			if pin then
+				local key = Key(set)
+				pin.omClut = nil   -- Stitch shows even a recycled pin
 				pin.omDX, pin.omDY, pin.omCell = nil, nil, pin:GetParent()
-				Fade(pin, IsFolk(set) and (mod.db and mod.db.declutter or "hide") ~= "off")
+				Fade(pin, key:sub(1, 3) == "tf_" and (mod.db and mod.db.declutter or "hide") ~= "off")
+				if not Skip(key) then Dirty() end
 			end
-			Dirty()
 			return pin, b, c, d
 		end
 	end
@@ -351,13 +382,16 @@ do  -- (a pin moved into another cell: its new cell; MovePin returns nothing, so
 	end
 end
 After("RemovePin")
-After("ClearPinSet")
+-- RefreshGroup clears an empty set twice a second while solo.
+After("ClearPinSet", function(set) return #set.pins > 0 and not Skip(Key(set)) end)
 do
 	local orig = S.SetPinSetOn
 	if type(orig) == "function" then
-		S.SetPinSetOn = function(...)
-			local a, b, c, d = orig(...)
-			Run()
+		S.SetPinSetOn = function(set, ...)
+			local on, shown = set.on, set.shownNow
+			local a, b, c, d = orig(set, ...)
+			-- Keep actual toggles immediate (#620). A refresh also repeats the same choice for every kind.
+			if (at or on ~= set.on or shown ~= set.shownNow) and not Skip(Key(set)) then Run(true) end
 			return a, b, c, d
 		end
 	end

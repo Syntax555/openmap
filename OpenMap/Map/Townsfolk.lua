@@ -300,13 +300,21 @@ local function ShowService(pin, onlyFound)
 	-- here is this file's, not the pass's to bring back)
 	if show and pin.omClut then return end
 	if not show then pin.omClut = nil end
-	pin:SetShown(show)
+	if pin:IsShown() == show then return end
+	if show and S.Declutter and mod.db.declutter ~= "off" then
+		pin.omClut = true
+	else
+		pin:SetShown(show)
+	end
+	return true
 end
 
 local function RefreshServices(set, onlyFound)
+	local changed = false
 	for _, pin in ipairs(set.pins) do
-		if not onlyFound or not pin.serviceFound then ShowService(pin, onlyFound) end
+		if not onlyFound or not pin.serviceFound then changed = ShowService(pin, onlyFound) or changed end
 	end
+	return changed
 end
 
 local explorationMap
@@ -321,10 +329,12 @@ function mod:SetupTownsfolk(worldMap)
 			queued = false
 			if not worldMap:IsShown() or not FoundOnly() then return end
 			dirty = false
+			local changed = false
 			for _, k in ipairs(KINDS) do
 				local set = not k.rare and mod.db.townsfolk[k.key] and S.GetPinSet("tf_" .. k.key)
-				if set then RefreshServices(set, true) end
+				if set then changed = RefreshServices(set, true) or changed end
 			end
+			if changed and S.Declutter and mod.db.declutter ~= "off" then S.Declutter() end
 		end)
 	end
 	-- Reveals can arrive with a zone change and no MAP_EXPLORATION_UPDATED (#422).
@@ -556,7 +566,7 @@ function mod:RefreshTownsfolk()
 		end
 		builtModern = modern
 	end
-	local todo = {}
+	local todo, changed = {}, false
 	local onlyFound = FoundOnly()
 	for _, k in ipairs(KINDS) do
 		local on = self.db.townsfolk[k.key]
@@ -564,12 +574,14 @@ function mod:RefreshTownsfolk()
 		local set = S.GetPinSet("tf_" .. k.key)
 		if set then
 			if not k.rare and (onlyFound ~= filtered or onlyFound and on and not set.on) then
-				RefreshServices(set, onlyFound)
+				changed = RefreshServices(set, onlyFound) or changed
 			end
-			S.SetPinSetOn(set, on)
+			-- SetPinSetOn checks every set's visibility. Only the changed kinds need it.
+			if set.on ~= (not not on) then S.SetPinSetOn(set, on) end
 		end
 	end
 	filtered = onlyFound
+	if changed and S.Declutter and mod.db.declutter ~= "off" then S.Declutter() end
 	if #todo == 0 or building then return end
 	-- no Questie at all (not just its database still loading): nothing to wait for
 	if not mod.HasTownsfolk() then

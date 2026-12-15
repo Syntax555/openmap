@@ -376,6 +376,45 @@ class ServiceDiscoveryTests(unittest.TestCase):
             assert(#ERRORS == 0, ERRORS[1])
         """)
 
+    def test_newly_discovered_services_wait_for_placement(self):
+        self.session().execute("""
+            Start()
+            local checks, pin = 0, sets.tf_vendor.pins[1]
+            OpenMap.MapStitch.Declutter = function() checks = checks + 1 end
+            Mod().db.declutter = "hide"
+            discovered[.4] = true
+            FireEvent("MAP_EXPLORATION_UPDATED")
+            RunTimers(0)
+            assert(checks == 1 and pin.omClut and not Shown("vendor"))
+            FireEvent("ZONE_CHANGED")
+            RunTimers(0)
+            assert(checks == 1, "no new discoveries")
+            Filtering(false)
+            assert(checks == 2 and sets.tf_innkeeper.pins[1].omClut and not Shown("innkeeper"))
+            Filtering(true)
+            assert(not sets.tf_innkeeper.pins[1].omClut)
+            Mod().db.declutter = "off"
+            Filtering(false)
+            assert(Shown("innkeeper"))
+            assert(#ERRORS == 0, ERRORS[1])
+        """)
+
+    def test_only_the_changed_kind_needs_a_visibility_update(self):
+        self.session().execute("""
+            Start()
+            local S, calls = OpenMap.MapStitch, 0
+            local toggle = S.SetPinSetOn
+            function S.SetPinSetOn(set, on) calls = calls + 1 toggle(set, on) end
+            Mod():RefreshTownsfolk()
+            assert(calls == 0)
+            Mod().db.townsfolk.vendor = false
+            Mod():RefreshTownsfolk()
+            assert(calls == 1 and not sets.tf_vendor.on)
+            Mod().db.townsfolk.vendor = true
+            Mod():RefreshTownsfolk()
+            assert(calls == 2 and sets.tf_vendor.on)
+        """)
+
     def test_exploration_updates_existing_pins_and_defers_while_closed(self):
         self.session().execute("""
             Start()
