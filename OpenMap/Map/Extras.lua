@@ -450,7 +450,7 @@ local function OnView(wu, wv)
 	return math.abs(wu - u) <= hu and math.abs(wv - v) <= hv
 end
 
--- Other addons' icons hidden while the map zooms (the menu's option, on by default): every pin on the
+-- Other addons' icons hidden while the map zooms (the menu's option, off by default): every pin on the
 -- canvas is laid out again on each frame of a zoom, and with Questie's hundreds that costs the frame
 -- rate; back as soon as the zoom stops (ZOOM_REST). Pins only: Blizzard's own icons stay
 local ZOOM_REST = 0.15
@@ -459,7 +459,11 @@ local FADE_OUT, FADE_IN = 0.12, 0.3     -- seconds they fade out as a zoom start
 local pinTemplates = {}                 -- the pin templates of the copies set up (SetUpPins)
 local zoomHid = {}                      -- pin -> { when it began fading out, its alpha then }: resting for a zoom
 local fadingIn = {}                     -- pin -> when it began fading back in
+local restored = false
 local zoomAt, zoomFirst = 0, nil
+local function PinsChanged()
+	if S.Declutter and mod.db.declutter ~= "off" and map:IsShown() and mod.IsStitched() then S.Declutter() end
+end
 local zoomWatch = CreateFrame("Frame")
 zoomWatch:Hide()
 zoomWatch:SetScript("OnUpdate", function(self)
@@ -489,6 +493,7 @@ zoomWatch:SetScript("OnUpdate", function(self)
 				fadingIn[pin] = now
 				pin:SetAlpha(0)
 				pin:Show()
+				restored = true
 			else
 				pin:SetAlpha(1)
 			end
@@ -499,8 +504,13 @@ zoomWatch:SetScript("OnUpdate", function(self)
 	for pin, t in pairs(fadingIn) do
 		local a = (now - t) / FADE_IN
 		if a >= 1 or not pin:IsShown() then pin:SetAlpha(1) fadingIn[pin] = nil else pin:SetAlpha(a) any = true end
+		-- Declutter's pass can run before the zoom ends. Check again once the pins count as visible.
+		if restored and a > 0.05 and pin:IsShown() then
+			restored = false
+			PinsChanged()
+		end
 	end
-	if not any then self:Hide() end
+	if not any then restored = false self:Hide() end
 end)
 local function OnZoomStep()
 	if mod.db.zoomHidePins == false or not mod.IsStitched() or not map:IsShown() then return end
@@ -737,6 +747,8 @@ local function SetUpPins(name, pins)
 			local a, b, c = mod.TimeAfter(spec.questie and "Questie's icons placed" or "map pins placed", Refresh, self, ...)
 			refreshAt = nil
 			if spec.questie then LiftQuestie() end   -- (the ones it kept from before: not handled again)
+			-- A library can replace its pins while the map is standing still.
+			PinsChanged()
 			return a, b, c
 		end
 	end

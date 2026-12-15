@@ -111,6 +111,56 @@ class FadeWhileZooming(unittest.TestCase):
             assert(db.zoomHidePins == true)
         """)
 
+    def test_restored_icons_request_one_overlap_check(self):
+        # Declutter's 120 ms wait can end while the icons still rest for the zoom (150 ms).
+        zoom = part(r"\nlocal ZOOM_REST = .*?\nlocal function OnZoomStep\(\).*?\nend\n")
+        self.lua.execute("""
+            local now, checks, pins = 0, 0, {}
+            function GetTime() return now end
+            function wipe(t) for k in pairs(t) do t[k] = nil end end
+            function CreateFrame()
+                return { Hide = function() end, Show = function() end,
+                    SetScript = function(self, _, fn) self.tick = fn end }
+            end
+            mod.db = { zoomHidePins = true }
+            function mod.IsStitched() return true end
+            function mod.Zooming() return true end
+            S = { Declutter = function() checks = checks + 1 end }
+            map = { IsShown = function() return true end }
+            function map:EnumeratePinsByTemplate() return next, pins end
+            for i = 1, 2 do
+                local p = { shown = true, alpha = 1 }
+                function p:IsShown() return self.shown end
+                function p:Show() self.shown = true end
+                function p:Hide() self.shown = false end
+                function p:GetAlpha() return self.alpha end
+                function p:SetAlpha(a) self.alpha = a end
+                pins[p] = true
+            end
+        """ + zoom + """
+            pinTemplates.questie = true
+            OnZoomStep()
+            now = 0.13 zoomWatch:tick()
+            assert(checks == 0 and not next(pins).shown)
+            now = 0.16 zoomWatch:tick()
+            assert(checks == 0 and next(pins).alpha == 0, 'not while still transparent')
+            now = 0.30 zoomWatch:tick()
+            assert(checks == 1 and next(pins).alpha > 0.05)
+            now = 0.50 zoomWatch:tick()
+            assert(checks == 1 and next(pins).shown)
+            mod.db.declutter = 'off'
+            OnZoomStep()
+            now = 0.70 zoomWatch:tick()
+            now = 1.10 zoomWatch:tick()
+            assert(checks == 1, 'decluttering disabled')
+            mod.db.declutter = 'hide'
+            OnZoomStep()
+            wipe(pins)
+            now = 1.30 zoomWatch:tick()
+            now = 1.60 zoomWatch:tick()
+            assert(checks == 1, 'no icons restored')
+        """)
+
 
 class QuestieLiftedOnOpen(unittest.TestCase):
     """Questie's icons placed before the map's art was built (at login) are lifted over it when the map
@@ -340,6 +390,7 @@ class PlacedOverFrames(unittest.TestCase):
             part(r"\nlocal PLACE_MS = [^\n]*\n"),
             part(r"\nlocal LATE_MS = [^\n]*\n"),
             part(r"\nlocal function OnView\(wu, wv\).*?\nend\n"),
+            part(r"\nlocal function PinsChanged\(\).*?\nend\n"),
             part(r"\nlocal function SetUpPins\(name, pins\).*?\nend\n"),
         ])
         self.lua.execute("""
@@ -412,6 +463,23 @@ class PlacedOverFrames(unittest.TestCase):
             self.lua.execute("NextFrame()")
         self.assertEqual(self.lua.eval("Placed(outside)"), 20, "each icon placed once, in the end")
         self.assertFalse(self.lua.eval("lateFrame.shown"), "nothing left: the frame stops")
+
+    def test_refresh_on_a_still_map_requests_one_overlap_check(self):
+        self.lua.execute("""
+            local checks = 0
+            S.Declutter = function() checks = checks + 1 end
+            mod.db = { declutter = "hide" }
+            lib.worldmapProvider:RefreshAllData()
+            assert(checks == 1)
+            shown = false
+            lib.worldmapProvider:RefreshAllData()
+            shown, mod.db.declutter = true, "off"
+            lib.worldmapProvider:RefreshAllData()
+            mod.db.declutter = "move"
+            function mod.IsStitched() return false end
+            lib.worldmapProvider:RefreshAllData()
+            assert(checks == 1, "closed, disabled or native map")
+        """)
 
     def test_on_the_view_at_once(self):
         self.lua.execute("""

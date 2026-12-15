@@ -89,6 +89,8 @@ local function RefreshLook()
 		local size = known and SIZE_KNOWN or SIZE_NOT
 		pin:SetSize(size, size)
 	end
+	-- Learning a flight can reveal or enlarge its icon without moving the map.
+	if S.Declutter and mod.db.declutter ~= "off" then S.Declutter() end
 end
 
 local taxi = {}                 -- the flight in progress: from, to, start

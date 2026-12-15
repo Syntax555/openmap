@@ -100,6 +100,18 @@ class FlightTests(unittest.TestCase):
         self.assertEqual(self.pin_state(1), (True, True, "Not learned"))
         self.assertEqual(self.pin_state(2), (True, False, "Learned"))
 
+    def test_learning_flights_requests_one_overlap_check(self):
+        self.lua.execute("""
+            local checks = 0
+            S.Declutter = function() checks = checks + 1 end
+            mod.db.foundOnly, mod.db.declutter = true, "hide"
+            OpenTaxiMap({ id = 1, kind = "CURRENT" }, { id = 2, kind = "DISTANT" })
+            assert(checks == 1 and FlightPinState(1) and not FlightPinState(2))
+            mod.db.declutter = "off"
+            events.TAXI_NODE_STATUS_CHANGED()
+            assert(checks == 1)
+        """)
+
     def test_taxi_map_marks_this_characters_pins_and_found_only_filters_them(self):
         self.lua.execute('OpenTaxiMap({ id = 1, kind = "CURRENT" }, { id = 2, kind = "DISTANT" })')
         self.assertEqual(self.pin_state(1), (True, False, "Learned"))
