@@ -6,6 +6,7 @@ local _, ns = ...
 ns.MapChangelog = {
 	{ version = "Unreleased", date = "", heads = { [1] = "Fixed", }, items = {
 		"|cff6e2c0aWorld map freezes with townsfolk icons enabled|r (#780). OpenMap now skips oversized frames when checking which icons overlap and reuses the same grid cells as you pan.",
+		"|cff6e2c0aTownsfolk icons stay in view when moved aside|r and make room for quest icons that return after a zoom. Changing a filter or refreshing your saved pins takes fewer passes over the map.",
 	} },
 	{ version = "v0.8.19", date = "2026-12-13", heads = { [1] = "New", [2] = "Fixed", }, items = {
 		"|cff6e2c0aThe new raids' entrances on the map|r: Hyjal Summit by Nordrassil on Mount Hyjal, and the Barrow Deeps in Mount Hyjal's Tainted Foothills and in Winterspring, south of Lake Kel'Theril (#717, reported by D4rd0). The game's tables don't place them yet: the spots are from Icy Veins' entrance guides. The Barrow Deeps' third way in is inside Blackmaw Hold, behind its last boss.",

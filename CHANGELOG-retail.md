@@ -6,6 +6,8 @@
 
 - **World map freezes with townsfolk icons enabled** (#780). OpenMap now skips oversized frames
   when checking which icons overlap and reuses the same grid cells as you pan.
+- **Townsfolk icons stay in view when moved aside** and make room for quest icons that return
+  after a zoom. Changing a filter or refreshing your saved pins takes fewer passes over the map.
 
 ## v0.8.19 (2026-12-13)
 
