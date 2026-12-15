@@ -1,5 +1,12 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Fixed
+
+- **World map freezes with townsfolk icons enabled** (#780). OpenMap now skips oversized frames
+  when checking which icons overlap and reuses the same grid cells as you pan.
+
 ## v0.8.19 (2026-12-13)
 
 ### Fixed

@@ -26,6 +26,9 @@ mod.defaults.declutter = "hide"
 local REST = 0.12               -- seconds the view must be still before a pass
 local PAD = 1                   -- screen px kept between two icons
 local CELL = 48                 -- screen px: the grid the kept icons are looked up in
+local MAX_ICON = 5 * CELL       -- padded screen px: at most 6 by 6 cells, even across a cell edge
+local MAX_SCREEN = 65536        -- well beyond a screen's size or position in px
+local MAX_WORK = 65536          -- cell visits and box comparisons per pass
 
 -- sets laid out first (the higher the rank); NEVER: always kept; SKIP: lines and areas, not icons
 local RANK = { waypoint = 100, ping = 100, group = 95, friends = 95, userpins = 90, notes = 90,
@@ -61,13 +64,18 @@ local function Fade(pin, out)
 	end
 end
 
--- an icon's box on the screen (px), or nil when it isn't laid out
-local function Box(f)
+-- A frame on the zoomed canvas can be enormous (#780). Only index icon-sized boxes.
+-- Bound the centre too, since adding 1 to a very large coordinate can leave it unchanged.
+local function Box(f, limit)
 	local x, y = f:GetCenter()
-	if not x then return end
+	local w, h = f:GetWidth(), f:GetHeight()
 	local s = f:GetEffectiveScale()
-	local hw, hh = f:GetWidth() * s / 2 + PAD / 2, f:GetHeight() * s / 2 + PAD / 2
+	if not ns.Safe.Finite(x, y, w, h, s) or s <= 0 or w <= 0 or h <= 0 then return end
 	x, y = x * s, y * s
+	w, h = w * s + PAD, h * s + PAD
+	limit = limit or MAX_ICON
+	if math.abs(x) > MAX_SCREEN or math.abs(y) > MAX_SCREEN or w > limit or h > limit then return end
+	local hw, hh = w / 2, h / 2
 	return x - hw, y - hh, x + hw, y + hh
 end
 
@@ -77,12 +85,12 @@ local function Shift(pin, dx, dy)
 	if (pin.omDX or 0) == dx and (pin.omDY or 0) == dy then return end
 	if not pin.anchor then return end
 	local s = pin:GetEffectiveScale()
+	if not ns.Safe.Finite(s) or s <= 0 then return end
 	pin:ClearAllPoints()
 	pin:SetPoint("CENTER", pin.anchor, "TOPLEFT", dx / s, dy / s)
 	pin.omDX, pin.omDY = dx, dy
 end
 -- where to try an icon, in its own widths from its place: on it, then round it
-local TRY_HIDE = { { 0, 0 } }   -- ("hide": on its place or not at all)
 -- (out to two widths: a small icon beside a bigger one needs more than its own width)
 local TRY = { { 0, 0 } }
 for _, d in ipairs({ 1, 1.5, 2 }) do
@@ -92,24 +100,38 @@ for _, d in ipairs({ 1, 1.5, 2 }) do
 end
 
 -- (kept between passes and refilled, not made anew: a pass makes no garbage)
-local grid, used, nUsed = {}, {}, 0     -- cell key -> list of box indices; the cells filled this pass
+local grid, buckets, nUsed = {}, {}, 0  -- reuse the same buckets as the view moves
 local boxes, nBoxes = {}, 0
 local list, nList, pool = {}, 0, {}     -- the icons to lay out this pass ({ pin, rank, order, never }), pooled
 local function Clear()
-	for i = 1, nUsed do
-		local c = grid[used[i]]
+	for key, c in pairs(grid) do
 		for j = #c, 1, -1 do c[j] = nil end
-		used[i] = nil
+		grid[key] = nil
 	end
-	nUsed, nBoxes = 0, 0
+	for i = 1, nList do pool[i][1], list[i] = nil, nil end
+	nUsed, nBoxes, nList = 0, 0, 0
+end
+-- Clip only the grid search to the padded view. Moves still use the icon's full width.
+-- Once the budget runs out, leave the remaining icons in place until the next pass.
+local left, bottom, right, top, remaining
+local function Cells(x0, y0, x1, y1)
+	if remaining <= 0 or x1 < left or y1 < bottom or x0 > right or y0 > top then return end
+	local l, b = math.floor(math.max(x0, left) / CELL), math.floor(math.max(y0, bottom) / CELL)
+	local r, t = math.floor(math.min(x1, right) / CELL), math.floor(math.min(y1, top) / CELL)
+	remaining = remaining - (r - l + 1) * (t - b + 1)
+	if remaining >= 0 then return l, b, r, t end
 end
 -- (folk: a townsfolk icon's place; only the other icons' boxes count, the townsfolk's own don't hide it)
 local function Free(x0, y0, x1, y1, folk)
-	for gx = math.floor(x0 / CELL), math.floor(x1 / CELL) do
-		for gy = math.floor(y0 / CELL), math.floor(y1 / CELL) do
+	local gx0, gy0, gx1, gy1 = Cells(x0, y0, x1, y1)
+	if not gx0 then return true end
+	for gx = gx0, gx1 do
+		for gy = gy0, gy1 do
 			local c = grid[gx * 65536 + gy]
 			if c then
 				for _, i in ipairs(c) do
+					remaining = remaining - 1
+					if remaining < 0 then return true end
 					local b = boxes[i]
 					if not (folk and b[5]) and x0 < b[3] and x1 > b[1] and y0 < b[4] and y1 > b[2] then return false end
 				end
@@ -119,16 +141,21 @@ local function Free(x0, y0, x1, y1, folk)
 	return true
 end
 local function Take(x0, y0, x1, y1, folk)
+	local gx0, gy0, gx1, gy1 = Cells(x0, y0, x1, y1)
+	if not gx0 then return end
 	nBoxes = nBoxes + 1
 	local b = boxes[nBoxes]
 	if not b then b = {} boxes[nBoxes] = b end
 	b[1], b[2], b[3], b[4], b[5] = x0, y0, x1, y1, folk or false
-	for gx = math.floor(x0 / CELL), math.floor(x1 / CELL) do
-		for gy = math.floor(y0 / CELL), math.floor(y1 / CELL) do
+	for gx = gx0, gx1 do
+		for gy = gy0, gy1 do
 			local key = gx * 65536 + gy
 			local c = grid[key]
-			if not c then c = {} grid[key] = c end
-			if #c == 0 then nUsed = nUsed + 1 used[nUsed] = key end
+			if not c then
+				nUsed = nUsed + 1
+				c = buckets[nUsed] or {}
+				buckets[nUsed], grid[key] = c, c
+			end
 			c[#c + 1] = nBoxes
 		end
 	end
@@ -151,12 +178,14 @@ local function ByRank(a, b)
 	return a[3] < b[3]
 end
 local function TakeForeign(pin)
-	if pin:IsVisible() and (pin:GetAlpha() or 0) > 0.05 then
+	if remaining > 0 and pin:IsVisible() and (ns.Safe.Value(pin:GetAlpha()) or 0) > 0.05 then
 		-- (a HereBeDragons pin's icon, where it has one: Questie on Forever has the pin's own GetCenter
 		-- answer nil, to keep its pins from the gamepad cursor)
-		local icon = type(pin.icon) == "table" and pin.icon.GetCenter and pin.icon or nil
+		local icon = pin.icon
 		local x0, y0, x1, y1
-		if icon then x0, y0, x1, y1 = Box(icon) end
+		if type(icon) == "table" and icon.GetCenter and icon.GetWidth and icon.GetHeight and icon.GetEffectiveScale then
+			x0, y0, x1, y1 = Box(icon)
+		end
 		if not x0 then x0, y0, x1, y1 = Box(pin) end
 		if x0 then Take(x0, y0, x1, y1) end
 	end
@@ -178,10 +207,9 @@ local function Pass()
 		end
 		return
 	end
-	local tries = mode == "move" and TRY or TRY_HIDE
-	Clear()
-	for i = nList, 1, -1 do list[i] = nil end
-	nList = 0
+	left, bottom, right, top = Box(pinRoot, MAX_SCREEN)
+	if not left then return end
+	remaining = MAX_WORK
 	-- other addons' icons first, as they are
 	if S.ForeignPins then S.ForeignPins(TakeForeign) end
 	-- OpenMap's, each set's in view, by rank
@@ -208,25 +236,26 @@ local function Pass()
 	for n = 1, nList do
 		local e = list[n]
 		local pin = e[1]
+		if pin.omDX and (e[4] or mode ~= "move") then Shift(pin, 0, 0) end
 		local x0, y0, x1, y1 = Box(pin)
 		if not x0 then
 			Fade(pin, false)
 		elseif e[4] then
-			if pin.omDX then        -- (moved by an older pass: back on its place first)
-				Shift(pin, 0, 0)
-				x0, y0, x1, y1 = Box(pin)
-			end
 			Fade(pin, false)
 			Take(x0, y0, x1, y1)
+		elseif mode ~= "move" then
+			-- Townsfolk never hide each other. Only "move" needs their boxes in the grid.
+			Fade(pin, not Free(x0, y0, x1, y1))
 		else
 			-- (its box on its own place: less the shift it has now)
 			local ox, oy = pin.omDX or 0, pin.omDY or 0
 			x0, y0, x1, y1 = x0 - ox, y0 - oy, x1 - ox, y1 - oy
 			local w, h = x1 - x0, y1 - y0
 			local placed
-			for _, t in ipairs(tries) do
+			for _, t in ipairs(TRY) do
+				if remaining <= 0 then break end
 				local dx, dy = t[1] * w, t[2] * h
-				if Free(x0 + dx, y0 + dy, x1 + dx, y1 + dy) then
+				if Free(x0 + dx, y0 + dy, x1 + dx, y1 + dy) and remaining >= 0 then
 					Shift(pin, dx, dy)
 					Fade(pin, false)
 					Take(x0 + dx, y0 + dy, x1 + dx, y1 + dy, true)
@@ -245,7 +274,6 @@ local function Pass()
 			end
 		end
 	end
-	for i = 1, nList do pool[i][1] = nil end   -- (no pin held by the pool till the next pass)
 end
 
 -- a pass once things are still
@@ -256,11 +284,14 @@ local function Dirty()
 	at = GetTime()
 	driver:Show()
 end
-driver:SetScript("OnUpdate", function(self)
-	if GetTime() - at < REST then return end
-	self:Hide()
+local function Run()
+	driver:Hide()
 	local ok, err = pcall(Pass)
+	Clear()   -- (release the pins and cells even if a frame failed partway through)
 	if not ok then geterrorhandler()(err) end
+end
+driver:SetScript("OnUpdate", function()
+	if GetTime() - at >= REST then Run() end
 end)
 S.Declutter = Dirty
 
@@ -326,9 +357,7 @@ do
 	if type(orig) == "function" then
 		S.SetPinSetOn = function(...)
 			local a, b, c, d = orig(...)
-			driver:Hide()
-			local ok, err = pcall(Pass)
-			if not ok then geterrorhandler()(err) end
+			Run()
 			return a, b, c, d
 		end
 	end
