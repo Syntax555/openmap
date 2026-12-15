@@ -137,8 +137,27 @@ end
 
 local tiles, pool = {}, {}      -- cont * 4096 + index -> { texture }
 local fresh = {}                -- { texture, when it was set }: set lately, not yet loaded (or given up on)
-local TileKey = function(cont, tx, ty) return cont * 4096 + tx * 64 + ty end   -- (a number: no string a tile a frame)
 local wantedTiles, wantedGap = {}, {}   -- (reused each update)
+
+-- A game map has 64 x 64 tiles. Row 64 would read row 0 of the next column, and
+-- a very wide view could search far past the map. The fades still use the full view.
+local function TileRange(cont, u, v, hu, hv)
+	local xa, ya = S.ToYards(cont, u - hu, v - hv)
+	local xb, yb = S.ToYards(cont, u + hu, v + hv)
+	if not (xa and ya and xb and yb) then return end
+	local tx0, tx1 = math.floor(32 - math.max(ya, yb) / TILE), math.floor(32 - math.min(ya, yb) / TILE)
+	local ty0, ty1 = math.floor(32 - math.max(xa, xb) / TILE), math.floor(32 - math.min(xa, xb) / TILE)
+	if not (tx1 >= 0 and ty1 >= 0 and tx0 <= 63 and ty0 <= 63) then return end
+	local w, h = tx1 - tx0 + 1, ty1 - ty0 + 1
+	return math.max(0, tx0), math.min(63, tx1), math.max(0, ty0), math.min(63, ty1), w * h, math.max(w, h)
+end
+
+-- A hidden texture still follows every pan while it's anchored to the map.
+local function UnplaceTile(tex)
+	tex:Hide()
+	tex:ClearAllPoints()
+	S.UnplaceWorld(tex)
+end
 
 -- a tile, through its continent's land (S.LandMask): the minimap's sea is left out
 local function Tile(layer, fid, cont)
@@ -162,7 +181,7 @@ end
 local function DropTile(key)
 	local t = tiles[key]
 	t.omGone = nil
-	for _, tex in ipairs(t) do tex:Hide(); S.UnplaceWorld(tex) end
+	for _, tex in ipairs(t) do UnplaceTile(tex) end
 	tiles[key] = nil
 	pool[#pool + 1] = t
 end
@@ -273,15 +292,11 @@ local function UpdateMinimap(layer, conts, u, v, hu, hv, mix, discardOutgoing)
 	wipe(wantedLOD)
 	for _, cont in ipairs(conts) do
 		local list = ns.MapMinimap and ns.MapMinimap[cont]
-		local xa, ya, xb, yb
+		local tx0, tx1, ty0, ty1, count, across
 		if list and mix > 0.01 then
-			xa, ya = S.ToYards(cont, u - hu, v - hv)
-			xb, yb = S.ToYards(cont, u + hu, v + hv)
+			tx0, tx1, ty0, ty1, count, across = TileRange(cont, u, v, hu, hv)
 		end
-		if xa and xb then
-			local tx0, tx1 = math.floor(32 - math.max(ya, yb) / TILE), math.floor(32 - math.min(ya, yb) / TILE)
-			local ty0, ty1 = math.floor(32 - math.max(xa, xb) / TILE), math.floor(32 - math.min(xa, xb) / TILE)
-			local count, across = (tx1 - tx0 + 1) * (ty1 - ty0 + 1), math.max(tx1 - tx0 + 1, ty1 - ty0 + 1)
+		if tx0 then
 			-- how much each shows: the game's tiles, the finer copy, the coarser
 			local lods = ns.MapMinimapLOD and ns.MapMinimapLOD[cont]
 			local wn = count <= 64 and (lods and Smooth(count, NATIVE_FROM) or 1) or 0
@@ -298,17 +313,17 @@ local function UpdateMinimap(layer, conts, u, v, hu, hv, mix, discardOutgoing)
 			if count <= 64 and a3 > 0.005 then
 				for tx = tx0, tx1 do
 					for ty = ty0, ty1 do
-						local fid = list[tx * 64 + ty]
+						local index = tx * 64 + ty
+						local fid, key = list[index], cont * 4096 + index
+						local t = tiles[key]
 						local u0, v0, u1, v1
-						if fid and not tiles[TileKey(cont, tx, ty)] then
+						if fid and not t then
 							u0, v0 = S.FromYards(cont, (32 - ty) * TILE, (32 - tx) * TILE)
 							u1, v1 = S.FromYards(cont, (31 - ty) * TILE, (31 - tx) * TILE)
 							if not (u0 and u1) then fid = nil end     -- (a tile off the stitched world)
 						end
 						if fid then
-							local key = TileKey(cont, tx, ty)
 							wanted[key] = true
-							local t = tiles[key]
 							if not t then
 								t = Tile(layer, fid, cont)
 								tiles[key] = t
@@ -342,7 +357,7 @@ local function UpdateMinimap(layer, conts, u, v, hu, hv, mix, discardOutgoing)
 				held = true
 			else
 				t.omGone = nil
-				t:Hide(); S.UnplaceWorld(t)
+				UnplaceTile(t)
 				lodPieces[key] = nil
 				lodPool[#lodPool + 1] = t
 			end
@@ -389,53 +404,58 @@ local function GapTone(u, v)
 	return DEFAULT_TONE
 end
 
+local function GapTile(layer, cont, landMask, pool, tx, ty, fid)
+	local u0, v0 = S.FromYards(cont, (32 - ty) * TILE, (32 - tx) * TILE)
+	local u1, v1 = S.FromYards(cont, (31 - ty) * TILE, (31 - tx) * TILE)
+	if not (u0 and u1) then return end
+	local tex = tremove(pool)
+	if not tex then
+		tex = layer:CreateTexture(nil, "ARTWORK", nil, 5)
+		tex:SetDesaturation(MINI_DESAT)
+		tex:AddMaskTexture(landMask)
+		tex.cont = cont
+	end
+	tex:SetTexture(fid, nil, nil, "LINEAR")
+	S.FadeIn(tex, 0)
+	tex.omA = nil
+	tex:SetVertexColor(Tint(GapTone((u0 + u1) / 2, (v0 + v1) / 2)))
+	S.PlaceWorld(tex, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1))
+	tex:Show()
+	return tex
+end
+
 local function UpdateGapMinimap(conts, u, v, hu, hv, alpha)
 	local wanted, n = wantedGap, 0
 	wipe(wanted)
-	local layer = S.GapLayer and S.GapLayer()
+	local layer = alpha > 0.01 and S.GapLayer and S.GapLayer()
 	for _, cont in ipairs(conts) do
+		if not layer or n == GAP_MAX then break end   -- still retire the old tiles below
 		local list = ns.MapMinimap and ns.MapMinimap[cont]
 		local mapID = CONT_MAP[cont]
-		local landMask = mapID and ns.MapGaps and S.GapMask and S.GapMask(mapID)   -- (a client with gaps only)
-		local xa, ya, xb, yb
-		if list and alpha > 0.01 and layer and landMask and ns.MapGaps then
-			xa, ya = S.ToYards(cont, u - hu, v - hv)
-			xb, yb = S.ToYards(cont, u + hu, v + hv)
-		end
-		if xa and xb then
+		local landMask = list and mapID and ns.MapGaps and S.GapMask and S.GapMask(mapID)
+		local tx0, tx1, ty0, ty1
+		if landMask then tx0, tx1, ty0, ty1 = TileRange(cont, u, v, hu, hv) end
+		if tx0 then
 			local set = GapSet(mapID)
 			local pool = gapPools[cont] or {}
 			gapPools[cont] = pool
-			local tx0, tx1 = math.floor(32 - math.max(ya, yb) / TILE), math.floor(32 - math.min(ya, yb) / TILE)
-			local ty0, ty1 = math.floor(32 - math.max(xa, xb) / TILE), math.floor(32 - math.min(xa, xb) / TILE)
 			for tx = tx0, tx1 do
+				if n == GAP_MAX then break end
 				for ty = ty0, ty1 do
-					local fid = list[tx * 64 + ty]
-					if fid and n < GAP_MAX and set[tx * 64 + ty] then
-						local u0, v0 = S.FromYards(cont, (32 - ty) * TILE, (32 - tx) * TILE)
-						local u1, v1 = S.FromYards(cont, (31 - ty) * TILE, (31 - tx) * TILE)
-						local cu, cv = (u0 + u1) / 2, (v0 + v1) / 2
-						do
+					local index = tx * 64 + ty
+					local fid = set[index] and list[index]
+					if fid then
+						local key = cont * 4096 + index
+						local tex = gapTiles[key]
+						if not tex then
+							tex = GapTile(layer, cont, landMask, pool, tx, ty, fid)
+							gapTiles[key] = tex
+						end
+						if tex then
 							n = n + 1
-							local key = TileKey(cont, tx, ty)
 							wanted[key] = true
-							local tex = gapTiles[key]
-							if not tex then
-								tex = tremove(pool)
-								if not tex then
-									tex = layer:CreateTexture(nil, "ARTWORK", nil, 5)
-									tex:SetDesaturation(MINI_DESAT)
-									tex:AddMaskTexture(landMask)
-									tex.cont = cont
-								end
-								tex:SetTexture(fid, nil, nil, "LINEAR")
-								S.FadeIn(tex, 0)
-								tex:SetVertexColor(Tint(GapTone(cu, cv)))
-								S.PlaceWorld(tex, math.min(u0, u1), math.min(v0, v1), math.max(u0, u1), math.max(v0, v1))
-								tex:Show()
-								gapTiles[key] = tex
-							end
-							S.SetAlphaSoft(tex, alpha)
+							if tex.omA ~= alpha then tex.omA = alpha S.SetAlphaSoft(tex, alpha) end
+							if n == GAP_MAX then break end
 						end
 					end
 				end
@@ -444,8 +464,7 @@ local function UpdateGapMinimap(conts, u, v, hu, hv, alpha)
 	end
 	for key, tex in pairs(gapTiles) do
 		if not wanted[key] then
-			tex:Hide()
-			S.UnplaceWorld(tex)
+			UnplaceTile(tex)
 			gapTiles[key] = nil
 			local pool = gapPools[tex.cont] or {}
 			gapPools[tex.cont] = pool
@@ -967,11 +986,11 @@ function S.SetView(u, v, hu, hv, zoom, steps, reopening)
 	if mix > most then mix = mix + (most - mix) * (city or 0) end
 	cv.mix = mix
 	if S.MinimapShown then S.MinimapShown(mix > 0.004) end   -- (unexplored land hidden over it: Stitch.lua)
-	local conts = Try("continents", ContinentsInView, u, v, hu, hv) or {}
+	local gap = mod.db.minimap and mod.db.gapMinimap and ns.MapGaps and GAP_MIX * Smooth(steps, GAP_FADE) or 0
+	local conts = (mix > 0.01 or gap > 0.01) and Try("continents", ContinentsInView, u, v, hu, hv) or EMPTY
 	Try("minimap", UpdateMinimap, L.minimap, conts, u, v, hu, hv, mix, discardOutgoing)
 	Try("underground cities' minimap", UpdateCityMinimap, u, v, hu, hv, inside)
-	cv.gapTiles = Try("minimap in the gaps", UpdateGapMinimap, conts, u, v, hu, hv,
-		mod.db.minimap and mod.db.gapMinimap and GAP_MIX * Smooth(steps, GAP_FADE) or 0)
+	cv.gapTiles = Try("minimap in the gaps", UpdateGapMinimap, conts, u, v, hu, hv, gap)
 	local under = Try("underground", UpdateUnderground, L.under, cont, u, v, hu, hv, steps, terrain) or 0
 	-- the out-of-focus world above a cave gets heavier grain
 	Try("grain", UpdateGrain, L.grain, u, v, hu, hv, math.max(soft, math.min(1.4, under * 1.4)))

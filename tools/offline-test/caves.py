@@ -385,7 +385,7 @@ class CaveTests(unittest.TestCase):
         end)()""")
         files = list(files.values())
         self.assertGreater(len(files), 0, "a mended picture (MEND) in the data")
-        prefix = "Interface\AddOns\OpenMap\Media\Textures\Forever\\"
+        prefix = "Interface\\AddOns\\OpenMap\\Media\\Textures\\Forever\\"
         for f in files:
             self.assertTrue(f.startswith(prefix), f)
             path = ROOT / "Media" / "Textures" / "Forever" / (f[len(prefix):].replace("\\", "/") + ".tga")
@@ -513,6 +513,121 @@ class CaveTests(unittest.TestCase):
             Look(u, v, 1.0, 1)
             assert(math.abs(S.closeView.mix - 0.45) < 1e-9, 'no terrain view without smaller copies: ' .. S.closeView.mix)
         """)
+
+    def minimap(self, case):
+        self.lua.execute("""
+            mod.db.minimap, mod.db.minimapMix, mod.db.minimapDeep = true, 0.45, 0.85
+            mod.db.underground, mod.db.gapMinimap = false, true
+            C_Timer = { After = function() end }
+            local mini, gaps = S.closeLayers.minimap, CreateFrame("Frame")
+            local files, keys = {}, {}
+            ns.MapMinimap = { [0] = files }
+            ns.MapMinimapLOD = nil
+            ns.MapGaps = { minimap = { [1415] = keys } }
+            local masks, placements, alphas = 0, 0, 0
+            function S.GapMask() masks = masks + 1 return true end
+            function S.GapLayer() return gaps end
+            function S.SetAlphaSoft(tex, a) tex.alpha = a alphas = alphas + 1 end
+            function S.Rect(id) if id == 1415 then return -1, 2, -1, 2 end end
+            local size = 1600 / 3
+            function S.ToYards(_, u, v) return (32 - v * 64) * size, (32 - u * 64) * size end
+            function S.FromYards(_, x, y)
+                placements = placements + 1
+                return (32 - y / size) / 64, (32 - x / size) / 64
+            end
+            -- Inclusive tile indices. Put the edges halfway through their tiles.
+            local function View(l, r, t, b, zoom)
+                S.SetView((l+r+1)/128, (t+b+1)/128, (r-l)/128, (b-t)/128, zoom, zoom)
+                assert(not S.closeFailed.minimap, S.closeFailed.minimap)
+                assert(not S.closeFailed["minimap in the gaps"], S.closeFailed["minimap in the gaps"])
+            end
+        """ + case)
+
+    def test_minimap_rows_cannot_wrap_to_the_next_column(self):
+        self.minimap("""
+            files[63], files[64] = 123, 456
+            keys[1], keys[2] = 63, 64
+            View(0, 0, 63, 64, 48)
+            for _, layer in ipairs({ mini, gaps }) do
+                assert(#layer.children == 1 and layer.children[1].calls.SetTexture[1] == 123)
+            end
+        """)
+
+    def test_minimap_fades_use_the_whole_view_before_clipping(self):
+        self.minimap("""
+            files[0] = 123
+            ns.MapMinimapLOD = { [0] = { { 4, { 0 } }, { 16, { 0 } } } }
+            View(-5, 4, 0, 7, 48)  -- 80 tiles, only 40 over the grid: still the fine copy alone
+            assert(#mini.children == 1 and mini.children[1].calls.SetTexture[1]:match("_4_0_0$"))
+            assert(math.abs(mini.children[1].alpha - 0.85) < 1e-9)
+        """)
+
+    def test_minimap_skips_a_view_past_the_edge_and_unmapped_tiles(self):
+        self.minimap("""
+            files[0], keys[1] = 123, 0
+            View(-3, -1, 0, 3, 48)
+            assert(placements == 0, "a view outside the map must not snap to column zero")
+            function S.FromYards() return nil end
+            View(0, 3, 0, 3, 48)
+            assert(S.closeView.tiles == 0 and S.closeView.gapTiles == 0)
+        """)
+
+    def test_oversized_minimap_view_stays_within_the_tile_grid(self):
+        self.minimap("""
+            ns.MapMinimapLOD = { [0] = { { 4, {} }, { 16, { 0, 3 * 64 + 3 } } } }
+            files[0], files[4095] = 123, 456
+            keys[1], keys[2] = 0, 4095
+            -- A loop over the raw view would not even advance at this magnitude.
+            debug.sethook(function() error("unbounded tile scan") end, "", 100000)
+            View(-1e20, 1e20, -1e20, 1e20, 48)
+            debug.sethook()
+            assert(#mini.children == 2 and S.closeView.gapTiles == 2, "both corners of each layer")
+        """)
+
+    def test_gap_tiles_are_idle_when_disabled_and_reused_on_a_pan(self):
+        self.minimap("""
+            files[0], keys[1] = 123, 0
+            mod.db.gapMinimap = false
+            View(0, 3, 0, 3, 8)
+            View(0, 15, 0, 15, 48)   -- visible minimap detail, gaps still off
+            assert(masks == 0, "don't build a mask for a disabled layer")
+            mod.db.gapMinimap = true
+            View(0, 3, 0, 3, 4)
+            assert(masks == 0, "still faded out")
+            View(0, 3, 0, 3, 8)
+            local tile = gaps.children[1]
+            assert(tile and S.closeView.gapTiles == 1 and alphas == 1)
+            local before = placements
+            View(0, 4, 0, 3, 8)
+            assert(placements == before and alphas == 1, "an unchanged tile needs no work")
+            View(0, 4, 0, 3, 6)
+            assert(alphas == 2 and math.abs(tile.alpha - 0.3) < 1e-9)
+            mod.db.gapMinimap = false
+            View(0, 4, 0, 3, 6)
+            assert(S.closeView.gapTiles == 0 and tile.calls.Hide and tile.calls.ClearAllPoints)
+            mod.db.gapMinimap = true
+            View(0, 4, 0, 3, 6)
+            assert(#gaps.children == 1 and alphas == 3, "a pooled tile gets its fade target again")
+        """)
+
+    def test_gap_tile_limit_stops_lookup_and_still_retires_old_tiles(self):
+        self.minimap("""
+            local reads = 0
+            for i = 0, 4095 do keys[i + 1] = i end
+            setmetatable(files, { __index = function(_, k) reads = reads + 1 return 10000 + k end })
+            View(63, 63, 63, 63, 8)
+            local old = gaps.children[1]
+            reads = 0
+            function S.Rect() return -1, 2, -1, 2 end
+            ns.MapMinimap[1], ns.MapGaps.minimap[1414] = files, keys
+            View(0, 63, 0, 63, 8)
+            assert(S.closeView.gapTiles == 220 and reads == 220)
+            assert(old.calls.Hide and old.calls.ClearAllPoints, "drop the old tile even at the limit")
+            reads = 0
+            View(0, 9, 0, 15, 8)   -- 160 candidates on each continent
+            assert(S.closeView.gapTiles == 220 and reads == 220, "one limit across both continents")
+        """)
+
     def test_wider_reopen_drops_outgoing_minimap_tiles_once(self):
         self._check_minimap_reopen(False)
 
@@ -573,6 +688,7 @@ class CaveTests(unittest.TestCase):
             LookAt(0.14, 0.03, 48)
             assert(not S.closeFailed.minimap, S.closeFailed.minimap)
             assert(native.place and outgoing.place and retry, 'panning still holds native and LOD tiles')
+            assert(not native.calls.ClearAllPoints and not outgoing.calls.ClearAllPoints, 'held tiles stay anchored')
             LookAt(0.225, 0.03, 48)
             RunRetry()
 
@@ -580,6 +696,7 @@ class CaveTests(unittest.TestCase):
             LookAt(0.17, 0.041, 32, true)
             assert(not native.place and not native:IsShown(), 'native tile dropped immediately')
             assert(not outgoing.place and not outgoing:IsShown(), 'outgoing LOD tile dropped immediately')
+            assert(native.calls.ClearAllPoints and outgoing.calls.ClearAllPoints, 'pooled tiles released their anchors')
             assert(kept.place == anchor and kept:IsShown(), 'wanted LOD tile reused')
             if pending then
                 RunRetry()
