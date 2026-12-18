@@ -1265,7 +1265,45 @@ end
 -- showing of the map: each opening has its own few)
 local sizeRetry, sizeTries, sizeGen, SIZE_TRIES = false, 0, nil, 10
 
+-- Forever's OnShow reads the zoom steps and pan limits during ResetZoom, then calls the protected
+-- READ emote (#82). Chat can be locked outside combat. Keep this opening's changes on our side
+-- until the OnShow post-hook. This can't undo taint left on the scroll container by an earlier view.
+local opening = {}
+function mod.WaitForMapShow(part)
+	if opening.shown or ns.Client ~= "Forever" or not C_ChatInfo
+		or not ns.Safe.Call(C_ChatInfo.InChatMessagingLockdown) then return false end
+	if part and map:IsShown() then opening[part] = true end
+	return true
+end
+local function InstallLevels(self, levels)
+	self.zoomLevels = levels
+	self.baseScale = levels[1].scale    -- panning allowed above the whole-world view
+	levelCount = #levels
+end
+function mod.SetupMapOpen(reset)
+	if ns.Client ~= "Forever" then return end
+	opening.shown = map:IsShown()
+	map:HookScript("OnHide", function() wipe(opening) end)
+	map:HookScript("OnShow", function()
+		local levels, host = opening.levels, opening.host
+		local pan, view, follow = opening.pan, opening.view, opening.follow
+		wipe(opening)
+		opening.shown = map:IsShown()
+		if not opening.shown or not active then return end
+		if InCombatLockdown() then
+			if levels then afterCombat = true end
+			if view then resetDue = true end
+			return
+		end
+		if levels and host == sc.mapID then InstallLevels(sc, levels) end
+		if pan then sc:CalculateScrollExtents() end
+		if view then reset(sc) end
+		if follow then mod.FollowOnShow() end
+	end)
+end
+
 local function OnCreateZoomLevels(self)
+	opening.levels, opening.host = nil, nil    -- (a new host or size supersedes the last one)
 	if not (S.IsBuilt() and ExtrasBuilt()) then
 		-- (not while the map is closed: the game sizes the full-screen map as the screen and the UI scale are
 		-- set, at login, FillScreen lays it out again, and other addons lay the closed window out too; the
@@ -1307,9 +1345,11 @@ local function OnCreateZoomLevels(self)
 		levels[#levels + 1] = { scale = ScaleFor(self.mapID, math.min(zoom, deepest)), layerIndex = 1 }
 		zoom = zoom * ZOOM_STEP
 	end
-	self.zoomLevels = levels
-	self.baseScale = levels[1].scale    -- panning allowed above the whole-world view
-	levelCount = #levels
+	if mod.WaitForMapShow() then
+		opening.levels, opening.host = levels, self.mapID
+	else
+		InstallLevels(self, levels)
+	end
 end
 
 -- combat over: what was left as Blizzard had it in the fight (its wheel and scaling modes, OpenMap's zoom
@@ -2072,6 +2112,7 @@ local function Setup()
 	-- (hooked after Blizzard's, never in its place: Blizzard's code calling OpenMap's taints what it does next,
 	-- the quest log's protected calls included, #345. Its reset done, ours puts the view where it should be)
 	local ourReset = Ours("reset zoom", ResetView)
+	mod.SetupMapOpen(ourReset)
 	hooksecurefunc(sc, "ResetZoom", function(self)
 		if not active or switching then return end
 		-- (Blizzard resets its view in a fight too, the quest log opened from the tracker: the whole map then,
@@ -2080,6 +2121,7 @@ local function Setup()
 			if mod.OwnViewStart and mod.OwnViewStart() then ourReset(self) else resetDue = true end
 			return
 		end
+		if mod.WaitForMapShow("view") then return end
 		ourReset(self)
 	end)
 	mod.ResetDue = function()
@@ -2091,6 +2133,7 @@ local function Setup()
 	local extents = Extents(function() end)
 	hooksecurefunc(sc, "CalculateScrollExtents", function(self)
 		if not active or InCombatLockdown() then return end
+		if mod.WaitForMapShow("pan") then return end
 		local x0, x1, y0, y1 = extents(self, self:GetCanvasScale())
 		if x0 then self.scrollXExtentsMin, self.scrollXExtentsMax, self.scrollYExtentsMin, self.scrollYExtentsMax = x0, x1, y0, y1 end
 	end)
@@ -2307,7 +2350,9 @@ local function Setup()
 		if debugprofilestop then openStart, openOurs, openFrames, openParts = debugprofilestop(), 0, 0, {} openTimer:Show() end
 		AfterOpening()
 		shown()
-		mod.FollowOnShow()   -- (Follow mode: the map opens on you, following you)
+		-- Follow mode can set the view too. On a restricted opening it follows the deferred reset.
+		if active and not InCombatLockdown() and mod.WaitForMapShow("follow") then return end
+		mod.FollowOnShow()
 	end
 	if not mod.Skipped("Provider") then map:AddDataProvider(dp) end
 

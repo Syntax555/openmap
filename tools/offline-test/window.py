@@ -519,7 +519,7 @@ class ZoomLevelTests(unittest.TestCase):
         import re
         src = (ROOT / "Map" / "WorldMap.lua").read_text(encoding="utf-8")
         fit = re.search(r"\nlocal function FitPx\(\).*?\nlocal function ScaleFor\(.*?\n", src, re.S)
-        levels = re.search(r"\nlocal function OnCreateZoomLevels\(self\)\n.*?\nend\n", src, re.S)
+        levels = re.search(r"\nlocal opening = \{\}\n.*?\nlocal function OnCreateZoomLevels\(self\)\n.*?\nend\n", src, re.S)
         assert fit and levels
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute("""
@@ -552,6 +552,85 @@ class ZoomLevelTests(unittest.TestCase):
             -- (Blizzard's own: a 0 px view's scale of 0 made 1)
             sc.zoomLevels, sc.baseScale = { { scale = 1, layerIndex = 1 } }, 0
         """ + fit.group(0) + levels.group(0) + "\nZoomLevels = OnCreateZoomLevels\n")
+
+    def open_map(self, locked=True, client="Forever"):
+        # #82: run the real post-hooks in the order of the game's OnShow. The stub can check
+        # which fields the reset sees, but only the game can say whether they carry taint.
+        import re
+        src = (ROOT / "Map" / "WorldMap.lua").read_text(encoding="utf-8")
+        hooks = re.search(r'\n\tmod\.SetupMapOpen\(ourReset\).*?(?=\n\tsc:HookScript)', src, re.S).group(0)
+        show = re.search(r'\n\tdp\.OnShow = function\(\).*?\n\tend\n', src, re.S).group(0)
+        self.lua.globals().locked, self.lua.globals().ns.Client = locked, client
+        self.lua.execute("""
+            function wipe(t) for k in pairs(t) do t[k] = nil end end
+            function ns.Safe.Call(fn) if fn then return fn() end end
+            C_ChatInfo = { InChatMessagingLockdown = function() return locked end }
+            function InCombatLockdown() return fight end
+            sc.width, sc.height, sc.mapID = 900, 600, 947
+            map.shown, dp, trace = false, {}, ""
+            function map:HookScript(name, fn) self[name] = fn end
+            function hooksecurefunc(t, name, fn) t[name] = fn end
+            function sc:GetCanvasScale() return 1 end
+            function Extents() return function() trace = trace .. "p" return -1, 2, -1, 2 end end
+            function ourReset() trace = trace .. "r" end
+            function mod.FollowOnShow() trace = trace .. "f" end
+            function AfterOpening() end
+            function shown() end
+        """ + hooks + show + """
+            function Open()
+                map.shown = true
+                ZoomLevels(sc)
+                sc:CalculateScrollExtents()
+                sc:ResetZoom()
+                dp.OnShow()
+                sc:CalculateScrollExtents()
+                sc:ResetZoom()
+            end
+            Open()
+        """)
+
+    def test_chat_lockdown_leaves_the_games_zoom_and_limits_until_after_show(self):
+        self.open_map()
+        self.assertEqual(self.lua.execute("return #sc.zoomLevels, sc.baseScale, sc.scrollXExtentsMin, trace"),
+                         (1, 0, None, ""))
+        self.lua.execute("map:OnShow()")
+        self.assertEqual(self.lua.execute("return sc.baseScale > 0, #sc.zoomLevels > 1, sc.scrollXExtentsMin, trace"),
+                         (True, True, -1, "prf"))
+        self.assertEqual(self.lua.execute('sc:ResetZoom() return trace'), "prfr")
+        self.assertEqual(self.lua.execute('map:OnHide() Open() return trace'), "prfr")
+
+    def test_no_deferred_reset_outside_lockdown_or_on_retail(self):
+        for locked, client in ((False, "Forever"), (True, "Retail")):
+            with self.subTest(locked=locked, client=client):
+                self.open_map(locked, client)
+                self.assertEqual(self.lua.execute("return #sc.zoomLevels > 1, trace"), (True, "prfpr"))
+                self.lua.execute("if map.OnShow then map:OnShow() end")
+                self.assertEqual(self.lua.eval("trace"), "prfpr")
+
+    def test_pending_levels_are_discarded_on_hide_or_a_different_host(self):
+        self.open_map()
+        self.assertEqual(self.lua.execute("sc.mapID = 1428 map:OnShow() return #sc.zoomLevels"), 1)
+        self.lua.execute('map:OnHide() trace = "" Open() map:OnHide() map:OnShow()')
+        self.assertEqual(self.lua.execute("return #sc.zoomLevels, trace"), (1, ""))
+
+    def test_combat_starting_before_the_post_hook_keeps_the_games_view(self):
+        self.open_map()
+        self.assertEqual(self.lua.execute("fight = true map:OnShow() return #sc.zoomLevels, trace, afterCombat, resetDue"),
+                         (1, "", True, True))
+
+    def test_a_hidden_resize_does_not_replay_an_extra_reset_after_lockdown(self):
+        self.open_map()
+        self.lua.execute("""
+            map:OnHide()
+            map.shown = false
+            ZoomLevels(sc)
+            sc:CalculateScrollExtents()
+            sc:ResetZoom()
+            locked = false
+            Open()
+            map:OnShow()
+        """)
+        self.assertEqual(self.lua.eval("trace"), "prfpr")
 
     def test_a_view_of_no_size_leaves_blizzards_levels(self):
         # (#698: Blizzard's OnShow sets the map while the view is 0 px across; levels of scale 0 had its

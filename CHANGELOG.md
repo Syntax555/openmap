@@ -1,5 +1,13 @@
 # OpenMap changelog
 
+## Unreleased
+
+### Improved
+
+- **Opening the world map while chat is restricted** (#82). Outside combat, OpenMap now waits
+  until after the game's map-reading emote to apply new zoom steps and pan limits on opening.
+  A previous view can still cause a blocked-action warning.
+
 ## v0.8.19.2 (2026-12-16)
 
 ### Fixed

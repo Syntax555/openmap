@@ -196,7 +196,7 @@ the edge of the box they cover.
 
 On world, continent and zone maps: a pin frame level above the exploration overlays, zoom
 levels from the whole world down (`ScrollContainer.CreateZoomLevels` hook), pan extents
-covering the world (`CalculateScrollExtentsAtScale` replaced), wheel zoom at the cursor,
+covering the world (a post-hook on `CalculateScrollExtents`), wheel zoom at the cursor,
 click to zoom in / out. Zoomed right out the world is centred; zooming in, the view gains
 room past the world's edges, so the wheel zooms at the cursor from the first step. Once the
 view has been still for a moment after the user moved it, `SetMapID` switches
@@ -403,13 +403,14 @@ Fed the view (centre, half extents, zoom) on every pan and zoom (`S.SetView`):
 
 ## Things that can break with game or addon updates
 
-- **Blizzard's map**: `WorldMap.lua` replaces the scroll container's
-  `CalculateScrollExtentsAtScale` (to pan over the whole world) and, while stitched, its
-  `ResetZoom` (each open goes straight to the remembered view: one icon rescale, or none), and sets its scale and
-  scroll fields directly (`SetView`: Blizzard's own pan-and-zoom drifts). `Extras.lua`
-  swaps the area label's OnUpdate (to add zone levels). Everything else is
-  `hooksecurefunc` or a data provider. Map switching waits out combat; the in-game check
-  (docs/testing.md) opens the map in combat to catch taint.
+- **Blizzard's map**: `WorldMap.lua` post-hooks `CreateZoomLevels`, `CalculateScrollExtents`
+  and `ResetZoom`. The game can still read fields written by those hooks. On Forever, when
+  chat is restricted outside combat, the stitched map holds its new zoom levels, pan limits,
+  reset and follow positioning until the map's OnShow post-hook. Blizzard reads the scroll
+  container during its reset, just before the protected READ emote (#82). Fields already set
+  by an earlier view can still carry taint. `SetView` sets scale and scroll directly to avoid
+  drift. In combat the separate view takes precedence and switching maps waits until combat
+  ends. See [the in-game checks](docs/testing.md) for both cases.
 - **Other addons' pins**: `Extras.lua` takes over placing pins for every copy of HereBeDragons'
   pins library loaded (Questie's, and the standard one TomTom, gatherers and notes addons use), so a
   pin from a map point (`uiMapID`, `mapX`, `mapY`) lands right on the stitched map, a neighbouring
